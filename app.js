@@ -1,6 +1,7 @@
 import { FaceLandmarker, HandLandmarker, PoseLandmarker, FilesetResolver, DrawingUtils } from './lib/vision_bundle.mjs';
 import { CUES, SOURCES, CHANNELS, QUESTIONS, COURT } from './research.js';
 import { AUS, EMOTIONS, makeSense, senseFrame, senseAudio } from './sense.js';
+import { buildGeneral, judge, GEN_CUES } from './genmodel.js';
 import { feats, latency, train, predict, crossCheck, deviation, chanceOf, slice, mean, sd, clamp, effect, evidenceWeight } from './model.js';
 
 const $ = id => document.getElementById(id);
@@ -840,7 +841,7 @@ function addItem(it) {
 $('person').addEventListener('change', () => { S.items = loadPerson(person()); retrain(); renderAll(); renderData(); });
 $('exportdata').addEventListener('click', () => {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'lie-detector', version: 1, ...readStore() })], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'lie-detector', version: 1, ...readStore(), videos: lib.filter(v => v.f).map(v => ({ ...v, err: undefined })) })], { type: 'application/json' }));
   a.download = 'lie-detector-data.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
 $('importdata').addEventListener('change', async e => {
@@ -855,8 +856,22 @@ $('importdata').addEventListener('change', async e => {
         .map(i => ({ kind: i.kind, f: Object.fromEntries(Object.entries(i.f).filter(([, v]) => typeof v === 'number' || v === null)), src: String(i.src || 'import'), text: String(i.text || ''), when: +i.when || 0 }));
       (st.people[String(name).slice(0, 60)] ||= []).push(...ok); n += ok.length;
     }
+    let nv = 0;
+    if (Array.isArray(inc.videos)) {
+      const have = new Set(lib.map(v => v.id));
+      for (const v of inc.videos) {
+        if (!v || typeof v !== 'object' || !v.f || have.has(String(v.id))) continue;
+        lib.push({ id: String(v.id), name: String(v.name || 'video').slice(0, 200), label: ['truth', 'lie'].includes(v.label) ? v.label : 'unknown',
+          person: String(v.person || '').slice(0, 60), src: String(v.src || 'file'), url: typeof v.url === 'string' && /^https:\/\//.test(v.url) ? v.url : '',
+          from: +v.from || 0, to: +v.to || 0, dur: +v.dur || 0, when: +v.when || 0,
+          f: Object.fromEntries(Object.entries(v.f).filter(([, x]) => typeof x === 'number' || x === null)),
+          chunks: Array.isArray(v.chunks) ? v.chunks.filter(c => c && c.f).map(c => ({ m: +c.m || 0, f: Object.fromEntries(Object.entries(c.f).filter(([, x]) => typeof x === 'number' || x === null)) })) : [] });
+        nv++;
+      }
+      saveLib(); rebuildGen();
+    }
     writeStore(st); S.items = loadPerson(person()); retrain(); renderAll(); renderData();
-    status(`Imported ${n} known answers.`);
+    status(`Imported ${n} known answers and ${nv} videos.`);
   } catch { status('That file is not a lie-detector data file.'); }
 });
 $('cleardata').addEventListener('click', () => {
@@ -909,3 +924,182 @@ $('court').innerHTML = COURT.map(([n, l, t, p]) => `<div class="crow"><span>${n}
 renderData();
 
 retrain(); renderAll();
+
+
+// ---- Video library: whole videos labelled truth or lie, and a model across people ----------------
+const LIBKEY = 'lie-detector-videos-v1';
+let lib = (() => { try { return JSON.parse(localStorage.getItem(LIBKEY)) || []; } catch { return []; } })();
+const libFiles = new Map();
+let gen = null, libRun = null;
+function saveLib() { try { localStorage.setItem(LIBKEY, JSON.stringify(lib)); } catch { status('This browser would not save the library, so it lasts only until the page is closed.'); } }
+function rebuildGen() { gen = buildGeneral(lib); renderLib(); }
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function addOpts() {
+  const from = parseTime($('libfrom').value) || 0, to = parseTime($('libto').value) || 0;
+  return { label: $('liblabel').value, person: $('libperson').value.trim().slice(0, 60), from, to: to > from ? to : 0 };
+}
+$('libfiles').addEventListener('change', e => {
+  const o = addOpts();
+  for (const f of e.target.files) { const id = newId(); libFiles.set(id, f); lib.push({ id, name: f.name, src: 'file', ...o, when: Date.now() }); }
+  e.target.value = ''; saveLib(); rebuildGen(); status('Added. Press Process videos to measure them.');
+});
+$('libaddurl').addEventListener('click', () => {
+  const url = $('liburl').value.trim(); if (!url) return;
+  const yt = youtubeId(url);
+  if (!yt && !/^https?:\/\//i.test(url)) { status('That does not look like a web link.'); return; }
+  const o = addOpts(); if (yt && !o.from && yt.start) o.from = yt.start;
+  lib.push({ id: newId(), name: yt ? 'YouTube ' + yt.id : url.split('/').pop().slice(0, 80) || url, src: yt ? 'youtube' : 'link', url, ytid: yt?.id, ...o, when: Date.now() });
+  $('liburl').value = ''; saveLib(); rebuildGen(); status('Added. Press Process videos to measure it.');
+});
+$('libtable').addEventListener('change', e => {
+  const sel = e.target.closest('select[data-id]'); if (!sel) return;
+  const v = lib.find(x => x.id === sel.dataset.id); if (v) { v.label = sel.value; saveLib(); rebuildGen(); }
+});
+$('libtable').addEventListener('click', e => {
+  const b = e.target.closest('button[data-del]'); if (!b || libRun) return;
+  lib = lib.filter(x => x.id !== b.dataset.del); libFiles.delete(b.dataset.del); saveLib(); rebuildGen();
+});
+$('libstop').addEventListener('click', () => { if (libRun) libRun.stop = true; });
+
+// switch what feeds the trackers without wiping the session
+function setSource(m) {
+  ensureAudio(); stopMic();
+  if (m === 'file') {
+    if (!mediaSrc) { mediaSrc = audioCtx.createMediaElementSource(video); mediaSrc.connect(audioCtx.destination); }
+    if (capSrc) try { capSrc.disconnect(); } catch {}
+    mediaSrc.connect(analyser);
+    video.srcObject = null; video.controls = true; video.muted = false;
+  } else {
+    if (mediaSrc) try { mediaSrc.disconnect(analyser); } catch {}
+    const tr = capStream?.getVideoTracks()[0];
+    if (tr) { video.srcObject = new MediaStream([tr]); video.muted = true; video.controls = false; video.play().catch(() => {}); }
+    if (capSrc) { try { capSrc.disconnect(); } catch {} capSrc.connect(analyser); }
+  }
+  mode = m; showMsg(null);
+  $('stage').classList.remove('mirror');
+  $('ytbox').hidden = m !== 'yt'; video.style.opacity = m === 'yt' ? 0 : 1;
+  if (m === 'yt') $('stage').classList.toggle('nocap', !capRestricted); else $('stage').classList.remove('nocap');
+  for (const id of ['ask', 'reset', 'save']) $(id).disabled = false;
+}
+async function ensureYtPlayer() {
+  await loadYTApi();
+  if (ytPlayer) return;
+  $('ytbox').hidden = false;
+  await new Promise(res => { ytPlayer = new YT.Player('ytplayer', { width: '100%', height: '100%', playerVars: { playsinline: 1, rel: 0, modestbranding: 1 }, events: { onReady: res } }); });
+}
+const waitFor = (fn, run, ms = 1e9) => new Promise((res, rej) => {
+  const t0w = performance.now();
+  const iv = setInterval(() => {
+    if (run.stop) { clearInterval(iv); rej(new Error('stopped')); }
+    else if (fn()) { clearInterval(iv); res(); }
+    else if (performance.now() - t0w > ms) { clearInterval(iv); rej(new Error('timeout')); }
+  }, 80);
+});
+
+$('libgo').addEventListener('click', async () => {
+  if (libRun || S.clipRun || S.calib) return;
+  if (!face) { status('The models are still loading.'); return; }
+  const todo = lib.filter(v => !v.f && (v.src !== 'file' || libFiles.has(v.id)));
+  if (!todo.length) { status(lib.some(v => !v.f) ? 'Videos added from files in an earlier visit need to be added again.' : 'Nothing new to process.'); return; }
+  const run = libRun = { stop: false };
+  $('libgo').hidden = true; $('libstop').hidden = false;
+  // YouTube first: sharing the tab needs the click that started this
+  todo.sort((a, b) => (b.src === 'youtube') - (a.src === 'youtube'));
+  let ytOk = true;
+  if (todo.some(v => v.src === 'youtube')) {
+    try { await ensureYtPlayer(); setSource('yt'); ytOk = await connectCapture(); if (ytOk) setSource('yt'); } catch { ytOk = false; }
+  }
+  for (const v of todo) {
+    if (run.stop) break;
+    if (v.src === 'youtube' && !ytOk) { v.err = 'Tab sharing was not allowed'; continue; }
+    try { v.err = ''; await processVideo(v, run); saveLib(); rebuildGen(); }
+    catch (e) { if (run.stop) break; v.err = e.message === 'timeout' ? 'Did not start playing' : e.message; renderLib(); }
+  }
+  pauseMedia();
+  libRun = null; $('libgo').hidden = false; $('libstop').hidden = true; $('libprog').textContent = '';
+  saveLib(); rebuildGen();
+  status(run.stop ? 'Stopped.' : 'Videos processed. Verdicts are in the library table.');
+});
+
+async function processVideo(v, run) {
+  const label = `${lib.indexOf(v) + 1}. ${v.name}`;
+  $('libprog').textContent = `Loading ${label}…`;
+  if (v.src === 'youtube') {
+    setSource('yt');
+    ytPlayer.loadVideoById({ videoId: v.ytid, startSeconds: v.from || 0 });
+    await waitFor(() => ytPlaying(), run, 30000);
+  } else {
+    setSource('file');
+    if (v.src === 'link') video.crossOrigin = 'anonymous'; else video.removeAttribute('crossorigin');
+    if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
+    video.src = v.src === 'file' ? URL.createObjectURL(libFiles.get(v.id)) : v.url;
+    await new Promise((res, rej) => { video.onloadedmetadata = res; video.onerror = () => rej(new Error(v.src === 'link' ? 'This link can\'t be read here' : 'This file can\'t be played')); });
+    if (v.from) video.currentTime = v.from;
+    await video.play().catch(() => {});
+  }
+  const dur = mediaDuration(), start = v.from || 0, end = Math.min(v.to || dur || 1e9, dur || 1e9);
+  await waitFor(() => isRunning && mediaTime() >= start - 0.05, run, 30000);
+  const a = clock(), marks = [{ m: mediaTime(), t: a }];
+  let next = marks[0].m + 5;
+  await waitFor(() => {
+    const m = mediaTime();
+    if (m >= next) { marks.push({ m, t: clock() }); next = m + 5; }
+    $('libprog').textContent = `Measuring ${label}: ${fmt(m)} of ${fmt(end)}`;
+    return m >= end - 0.1 || mediaEnded();
+  }, run);
+  const b = clock(); pauseMedia();
+  marks.push({ m: mediaTime(), t: b });
+  v.f = feats(S, a, b);
+  v.chunks = marks.slice(0, -1).map((k, i) => ({ m: k.m, f: feats(S, k.t, marks[i + 1].t) })).filter(c => Object.keys(c.f).length).slice(0, 150);
+  const F = slice(S.frames, a, b), A = slice(S.audio, a, b);
+  v.q = { face: F.length ? F.filter(f => f.face).length / F.length : 0, speech: A.length ? A.filter(x => x.pitch).length / A.length : 0 };
+  v.dur = (b - a) / 1000; v.when = Date.now();
+}
+
+function libVerdict(p, trained) {
+  if (trained) return p >= 0.65 ? 'Leans lie' : p <= 0.35 ? 'Leans truth' : 'Can\'t tell';
+  return p >= 0.65 ? 'Many lie signs' : p <= 0.35 ? 'Few lie signs' : 'Average';
+}
+function renderLib() {
+  const g = gen;
+  const done = lib.filter(v => v.f);
+  $('libcount').textContent = lib.length ? `${done.length} of ${lib.length} measured · ${lib.filter(v => v.f && v.label === 'truth').length} truths, ${lib.filter(v => v.f && v.label === 'lie').length} lies` : '';
+  // summary
+  let sum = '';
+  if (done.length < 3) sum = `<p class="empty">Measure at least 3 videos (any mix) so each one can be compared with the others. ${done.length ? done.length + ' so far.' : ''}</p>`;
+  else {
+    const chance = g.n ? chanceOf(g.right, g.n) : 1;
+    sum = g.trained
+      ? `<p><b>Learned from ${g.nT} truth and ${g.nL} lie videos.</b> Tested by leaving each ${lib.some(v => v.person) ? 'person' : 'video'} out and judging it with a model trained on the rest: <b>right on ${g.right} of ${g.n}</b>. Guessing would do that well ${(chance * 100).toFixed(0)}% of the time${chance < 0.1 ? '.' : ', so this is not yet better than luck. Add more labelled videos.'}</p>`
+      : `<p><b>Not trained yet.</b> Each video is scored with the signs from the courtroom study, compared with the other ${done.length - 1} videos. Label at least 2 truth and 2 lie videos to train it on your own.${g.n ? ` On the ${g.n} you labelled, these signs alone were right ${g.right} times.` : ''}</p>`;
+    const top = g.weights.slice(0, 8);
+    if (top.length) sum += `<div class="small" style="margin:6px 0">What the model looks at (bar = weight; red = points to a lie, blue = points to the truth)</div>` + top.map(c => {
+      const wv = Math.min(1, Math.abs(c.w) / 1.5) * 50;
+      return `<div class="wt"><span>${c.name}</span><span class="axis"><b style="left:${c.w > 0 ? 50 : 50 - wv}%;width:${wv}%;background:${c.w > 0 ? 'var(--red)' : 'var(--voice)'}"></b></span><span class="small">${c.w > 0 ? 'more in lies' : 'less in lies'}${!g.trained || Math.abs(c.w - c.prior) < 0.1 ? ', from the courtroom study' : ', learned from your videos'}</span></div>`;
+    }).join('');
+  }
+  $('libsum').innerHTML = sum;
+  // rows
+  $('libtable').innerHTML = lib.length ? lib.map(v => {
+    let verdict = '<span class="small">–</span>', why = '';
+    const status2 = v.f ? '' : v.err ? `<span class="warn">${esc(v.err)}</span>` : (v.src === 'file' && !libFiles.has(v.id)) ? '<span class="warn">Add the file again to measure it</span>' : '<span class="small">Waiting to be measured</span>';
+    if (v.f && g && done.length >= 3) {
+      const labelled = v.label === 'truth' || v.label === 'lie';
+      const r = judge(g.model, g.sc, v.f);
+      const p = labelled && g.loo.has(v.id) ? g.loo.get(v.id).p : r.p;
+      const ok = labelled && g.loo.has(v.id) ? g.loo.get(v.id).ok : null;
+      verdict = `<span class="pct" style="${p >= 0.65 ? 'color:var(--red)' : ''}">${Math.round(p * 100)}%</span> ${libVerdict(p, g.trained)}${ok == null ? '' : `<div class="small">${ok ? 'Matches your label' : 'Wrong: you said ' + v.label}${g.trained ? ' (judged with this video left out)' : ''}</div>`}`;
+      // 5-second timeline: which moments look most like lying, compared with the rest of this video
+      if (v.chunks?.length > 2) {
+        const cs = v.chunks.map(c => judge(g.model, g.sc, c.f).p);
+        verdict += `<div class="strip" title="Each bar is 5 seconds">${cs.map((p2, i) => `<i title="${fmt(v.chunks[i].m)}: ${Math.round(p2 * 100)}%" style="height:${Math.max(4, p2 * 100)}%;${p2 >= 0.65 ? 'background:var(--red)' : ''}"></i>`).join('')}</div>`;
+      }
+      why = r.parts.slice(0, 3).map(c => `${c.name}: ${c.z > 0 ? 'high' : 'low'}${c.push > 0 ? ' (lie sign)' : ' (truth sign)'}`).join('<br>');
+    }
+    const q = v.q && (v.q.face < 0.5 ? '<div class="warn">Face hard to see</div>' : v.q.speech < 0.05 ? '<div class="warn">Little speech heard</div>' : '');
+    return `<tr><td><b>${esc(v.name)}</b><div class="small">${[v.person && esc(v.person), v.from || v.to ? fmt(v.from) + '–' + (v.to ? fmt(v.to) : 'end') : '', v.dur ? Math.round(v.dur) + ' s measured' : ''].filter(Boolean).join(' · ')}</div>${status2}${q || ''}</td>
+      <td><select data-id="${esc(v.id)}" aria-label="Truth or lie"><option value="unknown"${v.label === 'unknown' ? ' selected' : ''}>Judge it</option><option value="truth"${v.label === 'truth' ? ' selected' : ''}>Truth</option><option value="lie"${v.label === 'lie' ? ' selected' : ''}>Lie</option></select></td>
+      <td>${verdict}</td><td class="small">${why}</td><td><button type="button" data-del="${esc(v.id)}">Remove</button></td></tr>`;
+  }).join('') : '<tr><td colspan="5" class="empty">No videos yet.</td></tr>';
+}
+rebuildGen();

@@ -28,6 +28,12 @@ Live version (once GitHub Pages is on): https://eggplant231221.github.io/lie-det
    left out, and calibration answers with camera movement are replaced. Cues with little research
    support (looking away, fidgeting) need a much bigger difference before the model uses them.
 
+7. **Video library.** Add any number of videos (files or links), label each one truth, lie or
+   "judge it". Measurements (not the videos) are saved. A model across people, starting from the
+   courtroom-study directions and adjusted by your labelled videos, judges the rest, with a
+   5-second timeline per video. Its accuracy is tested by leaving each video, or each named
+   person, out in turn.
+
 Also included: an analysis of the hand-coded behaviour in the Real-life Trial dataset
 (Pérez-Rosas et al. 2015, 121 courtroom clips), shown on the page and used to weigh cues.
 
@@ -58,7 +64,8 @@ The camera only works on `localhost` or over HTTPS:
 - `index.html` page and styles
 - `app.js` user interface, calibration flow, chart, overlay
 - `sense.js` turns tracker output and audio into per-frame measurements and events
-- `model.js` window features, truth/lie model, leave-one-out check
+- `model.js` window features, per-person truth/lie model, leave-one-out check
+- `genmodel.js` model across people for whole videos in the library
 - `research.js` cue definitions, research notes, sources, question bank
 - `lib/` MediaPipe Tasks Vision 0.10.35, `models/` face, hand and pose models
 

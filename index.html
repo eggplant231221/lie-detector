@@ -134,6 +134,14 @@ th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line)
 th{font-weight:600}
 .ev{display:inline-block;font-size:12px;font-weight:600;padding:1px 7px;border-radius:10px;white-space:nowrap}
 .ev.some{background:var(--ink);color:var(--bg)}.ev.mixed{border:1.5px solid var(--ink)}.ev.none{border:1.5px dashed var(--mute);color:var(--mute)}
+.lib td{vertical-align:middle}
+.lib .pct{font:700 28px/1 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
+.lib select{min-height:40px;font-size:15px}
+.lib .strip{height:26px;width:100%;min-width:120px;margin-top:4px}
+.wt{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr) 14em;gap:10px;align-items:center;font-size:14px;padding:3px 0;border-top:1px solid var(--line)}
+.wt .axis{position:relative;height:12px;background:var(--panel);border-radius:3px}
+.wt .axis b{position:absolute;top:0;bottom:0;border-radius:3px}
+.wt .axis::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:var(--ink)}
 .note{border-left:6px solid var(--red);padding:4px 0 4px 16px}
 .note p{margin:0 0 10px}
 ol{padding-left:1.2em;margin:0}ol li{margin-bottom:6px}
@@ -230,6 +238,29 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
     <div class="cues" id="cues"></div>
   </aside>
 </div></main>
+
+<section class="band" id="libsec"><div class="wrap">
+  <div class="hd"><h2>Video library: teach it, then let it judge</h2><span class="small" id="libcount"></span></div>
+  <p style="max-width:78ch;margin-top:0">Add videos of people talking. If you know a video is a truth or a lie, say so, and it learns from it. Leave it on "judge it" and it gives its verdict. It learns across everyone in your videos, so the more labelled videos, the better it gets. The videos stay on your device; only the measurements are saved.</p>
+  <div class="row">
+    <label class="btn" for="libfiles">Add video files<input id="libfiles" type="file" accept="video/*" multiple></label>
+    <input id="liburl" type="text" inputmode="url" placeholder="or a YouTube or video link" autocomplete="off">
+    <button id="libaddurl" type="button">Add link</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label class="chk">These are <select id="liblabel"><option value="unknown">Not sure: judge them</option><option value="truth">Truths</option><option value="lie">Lies</option></select></label>
+    <label class="chk">Person <input id="libperson" type="text" placeholder="optional" autocomplete="off" style="width:9em;flex:none"></label>
+    <label class="chk">From <input id="libfrom" class="tinput" type="text" placeholder="start"></label>
+    <label class="chk">To <input id="libto" class="tinput" type="text" placeholder="end"></label>
+  </div>
+  <div class="row" style="margin-top:10px"><button id="libgo" type="button" class="pri">Process videos</button><button id="libstop" type="button" hidden>Stop</button><span class="small" id="libprog"></span></div>
+  <div id="libsum" style="margin:16px 0"></div>
+  <div class="scroll"><table class="stack lib">
+    <thead><tr><th>Video</th><th>Truth or lie?</th><th>Verdict</th><th>Why</th><th></th></tr></thead>
+    <tbody id="libtable"></tbody>
+  </table></div>
+  <p class="small">Videos play at normal speed while they are measured, with the sound on. Naming the person helps: the accuracy test then leaves out all of a person's videos at once, so it can't just recognise faces.</p>
+</div></section>
 
 <div class="band"><div class="wrap">
   <div class="hd"><h2>Face, muscle by muscle</h2><span class="small">Facial Action Coding System units estimated from 52 face measurements, 20+ times a second</span></div>
