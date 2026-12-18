@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lie detector</title>
+<meta name="claude:search" content="A browser lie detector that watches a face, hands and voice from a webcam or an uploaded video. You record a calm baseline, ask questions, and it scores each answer by how far blinking, gaze, micro-expressions, lip pressing, fidgeting, face touching, voice pitch, pauses and response delay move away from that baseline. Looks like polygraph chart paper with coloured pen traces. Also known as a deception cue analyser or stress detector.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#121315);--ink:light-dark(#16181b,#ecebe8);--mute:light-dark(#5d6168,#a3a6ab);
+--grid:light-dark(#f4cdd3,#3a2327);--grid2:light-dark(#fae6e9,#22191b);--line:light-dark(#e3e3e6,#2c2e32);
+--panel:light-dark(#f6f6f7,#1a1c1f);--red:light-dark(#d92b1c,#ff5b4a);
+--voice:light-dark(#1f5fbf,#6ea0ff);--face:light-dark(#b0127a,#f06bc4);--hands:light-dark(#1d1d1f,#e4e4e4)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:clamp(24px,3vw,32px);margin-bottom:12px}h3{font-size:20px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,3vw,28px)}
+header{border-bottom:2px solid var(--ink);padding:18px 0 14px}
+header .wrap{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between}
+header p{margin:6px 0 0;color:var(--mute);max-width:60ch}
+.src{display:flex;flex-wrap:wrap;gap:8px}
+button,.btn{font:600 15px/1 "IBM Plex Sans",sans-serif;min-height:44px;padding:0 16px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+button.pri{background:var(--ink);color:var(--bg)}
+button.rec{background:var(--red);border-color:var(--red);color:#fff}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,.btn:focus-within,input:focus-visible{outline:3px solid var(--voice);outline-offset:2px}
+.btn input{position:absolute;opacity:0;width:1px;height:1px}
+main .wrap{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding-top:20px}
+@media(max-width:860px){main .wrap{grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;aspect-ratio:16/10;background:var(--grid2);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;border:2px solid var(--ink);border-radius:8px;overflow:hidden;display:grid;place-items:center}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage.mirror video,.stage.mirror canvas{transform:scaleX(-1)}
+.stage .msg{position:relative;z-index:2;max-width:42ch;text-align:center;padding:16px;background:var(--bg);border:2px solid var(--ink);border-radius:8px;margin:16px}
+.stage .msg[hidden]{display:none}
+.tag{position:absolute;z-index:2;left:10px;top:10px;font-size:13px;font-weight:600;background:var(--red);color:#fff;padding:3px 8px;border-radius:4px}
+.tag[hidden]{display:none}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.ctl input[type=text]{flex:1 1 220px;font:16px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 12px;border:2px solid var(--ink);border-radius:6px;background:var(--bg);color:var(--ink)}
+#status{margin:10px 0 0;color:var(--mute);font-size:15px;min-height:1.5em}
+.read{border:2px solid var(--ink);border-radius:8px;padding:18px}
+.big{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+#score{font:700 clamp(64px,9vw,104px)/0.9 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
+#verdict{font-size:20px;font-weight:600}
+.small{font-size:13px;color:var(--mute)}
+.chs{display:grid;gap:8px;margin:16px 0}
+.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 2.5em;gap:10px;align-items:center;font-size:15px}
+.bar i{display:block;height:12px;background:var(--panel);border-radius:3px;overflow:hidden}
+.bar b{display:block;height:100%;width:0;transition:width .25s}
+.bar span:last-child{text-align:end;font-variant-numeric:tabular-nums}
+.cues{display:grid;gap:4px;font-size:14px}
+.cue{display:grid;grid-template-columns:.7em minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--line)}
+.cue .d{width:10px;height:10px;border-radius:50%}
+.cue em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--mute)}
+.cue.hot em{color:var(--red);font-weight:600}
+.poly{margin-top:28px;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink);background:var(--bg)}
+.poly .wrap{padding-top:14px;padding-bottom:14px}
+.poly .hd{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+#chart{display:block;width:100%;height:330px;margin-top:8px}
+section{padding:28px 0}
+#log{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.card{border:2px solid var(--ink);border-radius:8px;padding:16px;display:grid;gap:8px;align-content:start}
+.card .n{display:flex;align-items:baseline;gap:10px}
+.card .n strong{font:700 52px/0.9 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
+.card .q{font-weight:600}
+.card ul{margin:0;padding-left:1.1em;font-size:14px}
+.card .warn{font-size:13px;color:var(--red)}
+.empty{color:var(--mute)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+@media(max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+.note{border-left:6px solid var(--red);padding:4px 0 4px 16px}
+.note p{margin:0 0 10px}
+ol{padding-left:1.2em;margin:0}ol li{margin-bottom:6px}
+footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){.bar b{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header><div class="wrap">
+  <div>
+    <h1>Lie detector</h1>
+    <p>Watches the voice, face and hands together and flags answers that look very different from how the person behaved when calm.</p>
+  </div>
+  <div class="src">
+    <button id="cam" class="pri" type="button">Use camera and mic</button>
+    <label class="btn" for="file">Upload a video<input id="file" type="file" accept="video/*"></label>
+  </div>
+</div></header>
+
+<main><div class="wrap">
+  <div>
+    <div class="stage" id="stage">
+      <video id="video" playsinline></video>
+      <canvas id="overlay"></canvas>
+      <span class="tag" id="tag" hidden>Baseline</span>
+      <div class="msg" id="msg"><strong>Loading face and hand models…</strong><br><span class="small" id="load">Starting</span></div>
+    </div>
+    <div class="ctl">
+      <button id="base" type="button" disabled>Record baseline (20 s)</button>
+      <input id="qtext" type="text" placeholder="Type the question (optional)" autocomplete="off">
+      <button id="ask" type="button" class="pri" disabled>Start answer</button>
+      <button id="reset" type="button" disabled>Reset</button>
+    </div>
+    <p id="status">Step 1: start the camera, or upload a video of someone talking.</p>
+  </div>
+
+  <aside class="read" aria-live="polite">
+    <div class="small">Stress index, last 4 seconds</div>
+    <div class="big"><span id="score">–</span><span id="verdict">Record a baseline first</span></div>
+    <div class="chs">
+      <div class="bar"><span>Voice</span><i><b id="b-voice" style="background:var(--voice)"></b></i><span id="n-voice">–</span></div>
+      <div class="bar"><span>Face</span><i><b id="b-face" style="background:var(--face)"></b></i><span id="n-face">–</span></div>
+      <div class="bar"><span>Hands</span><i><b id="b-hands" style="background:var(--hands)"></b></i><span id="n-hands">–</span></div>
+    </div>
+    <div class="small">Each cue, compared with the baseline</div>
+    <div class="cues" id="cues"></div>
+  </aside>
+</div></main>
+
+<div class="poly"><div class="wrap">
+  <div class="hd"><h2>Chart, last 30 seconds</h2><span class="small">Grey band: baseline. Red band: an answer.</span></div>
+  <canvas id="chart"></canvas>
+</div></div>
+
+<section><div class="wrap">
+  <h2>Answers</h2>
+  <div id="log"><p class="empty">Scored answers show up here, one card per question.</p></div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap cols">
+  <div>
+    <h2>How to run a test</h2>
+    <ol>
+      <li>Sit facing the camera in even light, hands in view, in a quiet room.</li>
+      <li>Press <b>Record baseline</b>. For 20 seconds, answer easy, true questions: name, hometown, what you had for breakfast.</li>
+      <li>Type a question, press <b>Start answer</b>, ask it, and press <b>Finish answer</b> when the reply ends.</li>
+      <li>Mix in more easy, true questions. A score only means something next to the person's other scores.</li>
+    </ol>
+    <p class="small">With an uploaded video, the baseline and answers follow the video's playback instead of the clock.</p>
+  </div>
+  <div class="note">
+    <h3 style="margin-bottom:8px">Read this before you trust a score</h3>
+    <p>No tool can reliably tell a lie from the truth, and that includes real polygraphs. Each cue here goes up with nerves, effort, surprise, embarrassment or a hard question, whether the person is lying or not. Some liars stay calm.</p>
+    <p>A high score means "this answer looked different from the baseline", not "this was a lie". Use it as a game or to study your own reactions. Never use it to accuse anyone.</p>
+    <p class="small">Everything runs in this browser. No video or audio leaves the device.</p>
+  </div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <h2>What it measures</h2>
+  <table class="stack">
+    <thead><tr><th>Cue</th><th>Channel</th><th>How it is read</th></tr></thead>
+    <tbody id="cuetable"></tbody>
+  </table>
+</div></section>
+
+<footer><div class="wrap">Face and hand tracking by MediaPipe, running on the device. Voice analysis uses the Web Audio API.</div></footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
