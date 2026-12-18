@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lie detector</title>
-<meta name="claude:search" content="A browser lie detector that watches a face, hands and voice from a webcam or an uploaded video. You record a calm baseline, ask questions, and it scores each answer by how far blinking, gaze, micro-expressions, lip pressing, fidgeting, face touching, voice pitch, pauses and response delay move away from that baseline. Looks like polygraph chart paper with coloured pen traces. Also known as a deception cue analyser or stress detector.">
+<meta name="claude:search" content="A browser lie detector that tracks the face, hands, body and voice from a webcam or a video. It first asks questions with answers that are the same for everyone, has you answer some truthfully and lie on purpose on others, learns your personal truth and lie patterns, then scores new answers against them. Shows facial action units, micro-expressions, voice pitch, tremor and tension on a polygraph-style chart, with the research behind each cue.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -12,74 +12,110 @@
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#121315);--ink:light-dark(#16181b,#ecebe8);--mute:light-dark(#5d6168,#a3a6ab);
 --grid:light-dark(#f4cdd3,#3a2327);--grid2:light-dark(#fae6e9,#22191b);--line:light-dark(#e3e3e6,#2c2e32);
---panel:light-dark(#f6f6f7,#1a1c1f);--red:light-dark(#d92b1c,#ff5b4a);
---voice:light-dark(#1f5fbf,#6ea0ff);--face:light-dark(#b0127a,#f06bc4);--hands:light-dark(#1d1d1f,#e4e4e4)}
+--panel:light-dark(#f3f3f5,#1d1f22);--red:light-dark(#d92b1c,#ff5b4a);
+--voice:light-dark(#1f5fbf,#6ea0ff);--face:light-dark(#b0127a,#f06bc4);--hands:light-dark(#1d1d1f,#e4e4e4);--body:light-dark(#8a5a00,#e0a83a)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:"IBM Plex Sans Condensed","IBM Plex Sans",sans-serif;line-height:1.05;margin:0}
-h1{font-size:clamp(32px,5vw,48px)}h2{font-size:clamp(24px,3vw,32px);margin-bottom:12px}h3{font-size:20px}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:clamp(24px,3vw,32px);margin-bottom:12px}h3{font-size:20px;margin-bottom:6px}
+a{color:var(--voice)}
 .wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,3vw,28px)}
 header{border-bottom:2px solid var(--ink);padding:18px 0 14px}
 header .wrap{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between}
-header p{margin:6px 0 0;color:var(--mute);max-width:60ch}
-.src{display:flex;flex-wrap:wrap;gap:8px}
-button,.btn{font:600 15px/1 "IBM Plex Sans",sans-serif;min-height:44px;padding:0 16px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+header p{margin:6px 0 0;color:var(--mute);max-width:62ch}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,.btn{font:600 15px/1 "IBM Plex Sans",sans-serif;min-height:44px;padding:0 16px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px;position:relative}
 button.pri{background:var(--ink);color:var(--bg)}
 button.rec{background:var(--red);border-color:var(--red);color:#fff}
 button:disabled{opacity:.4;cursor:not-allowed}
-button:focus-visible,.btn:focus-within,input:focus-visible{outline:3px solid var(--voice);outline-offset:2px}
+button:focus-visible,.btn:focus-within,input:focus-visible,select:focus-visible{outline:3px solid var(--voice);outline-offset:2px}
 .btn input{position:absolute;opacity:0;width:1px;height:1px}
+select,input[type=text]{font:16px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 10px;border:2px solid var(--ink);border-radius:6px;background:var(--bg);color:var(--ink)}
+input[type=text]{flex:1 1 220px}
+label.chk{display:inline-flex;gap:8px;align-items:center;min-height:44px;font-size:15px;cursor:pointer}
+label.chk input{width:20px;height:20px;accent-color:var(--ink)}
 main .wrap{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding-top:20px}
-@media(max-width:860px){main .wrap{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){main .wrap{grid-template-columns:minmax(0,1fr)}}
 .stage{position:relative;aspect-ratio:16/10;background:var(--grid2);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;border:2px solid var(--ink);border-radius:8px;overflow:hidden;display:grid;place-items:center}
 .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .stage.mirror video,.stage.mirror canvas{transform:scaleX(-1)}
-.stage .msg{position:relative;z-index:2;max-width:42ch;text-align:center;padding:16px;background:var(--bg);border:2px solid var(--ink);border-radius:8px;margin:16px}
-.stage .msg[hidden]{display:none}
+.msg{position:relative;z-index:3;max-width:44ch;text-align:center;padding:16px;background:var(--bg);border:2px solid var(--ink);border-radius:8px;margin:16px}
+.msg[hidden],.prompt[hidden],.flash[hidden],.tag[hidden]{display:none}
 .tag{position:absolute;z-index:2;left:10px;top:10px;font-size:13px;font-weight:600;background:var(--red);color:#fff;padding:3px 8px;border-radius:4px}
-.tag[hidden]{display:none}
-.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
-.ctl input[type=text]{flex:1 1 220px;font:16px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 12px;border:2px solid var(--ink);border-radius:6px;background:var(--bg);color:var(--ink)}
+.flash{position:absolute;z-index:2;right:10px;top:10px;font-size:14px;font-weight:600;background:var(--face);color:#fff;padding:4px 10px;border-radius:4px}
+.prompt{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:14px 18px 16px;background:color-mix(in srgb,var(--bg) 92%,transparent);border-top:2px solid var(--ink);text-align:center}
+.prompt .k{font:700 15px "IBM Plex Sans",sans-serif;display:inline-block;padding:3px 10px;border-radius:4px;background:var(--ink);color:var(--bg)}
+.prompt .k.lie{background:var(--red);color:#fff}
+.prompt .q{font:700 clamp(22px,3.4vw,34px)/1.1 "IBM Plex Sans Condensed",sans-serif;margin:8px 0 4px}
+.prompt .say{font-size:16px;color:var(--mute)}
+.steps{display:grid;gap:12px;margin-top:12px}
+.step{border:2px solid var(--ink);border-radius:8px;padding:14px}
+.step p{margin:0 0 10px;color:var(--mute);font-size:15px}
 #status{margin:10px 0 0;color:var(--mute);font-size:15px;min-height:1.5em}
-.read{border:2px solid var(--ink);border-radius:8px;padding:18px}
+.read{border:2px solid var(--ink);border-radius:8px;padding:18px;align-self:start}
 .big{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-#score{font:700 clamp(64px,9vw,104px)/0.9 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
-#verdict{font-size:20px;font-weight:600}
+#score{font:700 clamp(64px,9vw,100px)/0.9 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
+#verdict{font-size:19px;font-weight:600}
 .small{font-size:13px;color:var(--mute)}
-.chs{display:grid;gap:8px;margin:16px 0}
-.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 2.5em;gap:10px;align-items:center;font-size:15px}
+.chs{display:grid;gap:7px;margin:14px 0}
+.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 2.6em;gap:10px;align-items:center;font-size:15px}
 .bar i{display:block;height:12px;background:var(--panel);border-radius:3px;overflow:hidden}
-.bar b{display:block;height:100%;width:0;transition:width .25s}
+.bar b{display:block;height:100%;width:0;transition:width .2s}
 .bar span:last-child{text-align:end;font-variant-numeric:tabular-nums}
-.cues{display:grid;gap:4px;font-size:14px}
+.cues{display:grid;font-size:14px;max-height:430px;overflow-y:auto;padding-right:4px}
 .cue{display:grid;grid-template-columns:.7em minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--line)}
 .cue .d{width:10px;height:10px;border-radius:50%}
-.cue em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--mute)}
+.cue em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--mute);font-size:13px}
 .cue.hot em{color:var(--red);font-weight:600}
-.poly{margin-top:28px;border-top:2px solid var(--ink);border-bottom:2px solid var(--ink);background:var(--bg)}
-.poly .wrap{padding-top:14px;padding-bottom:14px}
-.poly .hd{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
-#chart{display:block;width:100%;height:330px;margin-top:8px}
+.cue.used span:nth-child(2){font-weight:600}
+.band{border-top:2px solid var(--ink);margin-top:28px}
+.band .wrap{padding-top:16px;padding-bottom:16px}
+.hd{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+.facegrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);gap:24px}
+@media(max-width:900px){.facegrid{grid-template-columns:minmax(0,1fr)}}
+.aus{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}
+@media(max-width:480px){.aus{grid-template-columns:minmax(0,1fr)}}
+.au{display:grid;grid-template-columns:3.2em minmax(0,1fr) 2em;gap:6px;align-items:center;font-size:13px}
+.au i{display:block;height:9px;background:var(--panel);border-radius:2px;overflow:hidden}
+.au b{display:block;height:100%;width:0;background:var(--face)}
+.au span:last-child{text-align:end;font-variant-numeric:tabular-nums;color:var(--mute)}
+.au span:first-child{font-weight:600}
+#feed{list-style:none;margin:0;padding:0;font-size:14px;display:grid;gap:2px;max-height:300px;overflow-y:auto}
+#feed li{display:grid;grid-template-columns:3.4em minmax(0,1fr);gap:8px;border-top:1px solid var(--line);padding:3px 0}
+#feed li span{color:var(--mute);font-variant-numeric:tabular-nums}
+#chart{display:block;width:100%;height:400px;margin-top:8px}
 section{padding:28px 0}
-#log{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
 .card{border:2px solid var(--ink);border-radius:8px;padding:16px;display:grid;gap:8px;align-content:start}
-.card .n{display:flex;align-items:baseline;gap:10px}
+.card .n{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .card .n strong{font:700 52px/0.9 "IBM Plex Sans Condensed",sans-serif;font-variant-numeric:tabular-nums}
 .card .q{font-weight:600}
 .card ul{margin:0;padding-left:1.1em;font-size:14px}
-.card .warn{font-size:13px;color:var(--red)}
+.warn{font-size:13px;color:var(--red)}
 .empty{color:var(--mute)}
+.sig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:28px}
+@media(max-width:800px){.sig{grid-template-columns:minmax(0,1fr)}}
+.acc{font:700 clamp(48px,7vw,72px)/0.9 "IBM Plex Sans Condensed",sans-serif}
+.dots{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}
+.dots i{width:22px;height:22px;border-radius:4px;display:grid;place-items:center;font:700 11px "IBM Plex Sans",sans-serif;font-style:normal;color:#fff}
+.sigrow{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 4.6em;gap:10px;align-items:center;font-size:14px;padding:4px 0;border-top:1px solid var(--line)}
+.sigrow .axis{position:relative;height:14px;background:var(--panel);border-radius:3px}
+.sigrow .axis b{position:absolute;top:0;bottom:0;border-radius:3px}
+.sigrow .axis::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:var(--ink)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
 @media(max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}}
-table{border-collapse:collapse;width:100%;font-size:15px}
-th,td{text-align:left;padding:8px 8px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:600}
+.ev{display:inline-block;font-size:12px;font-weight:600;padding:1px 7px;border-radius:10px;white-space:nowrap}
+.ev.some{background:var(--ink);color:var(--bg)}.ev.mixed{border:1.5px solid var(--ink)}.ev.none{border:1.5px dashed var(--mute);color:var(--mute)}
 .note{border-left:6px solid var(--red);padding:4px 0 4px 16px}
 .note p{margin:0 0 10px}
 ol{padding-left:1.2em;margin:0}ol li{margin-bottom:6px}
 footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);font-size:14px}
-@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
 @media(prefers-reduced-motion:reduce){.bar b{transition:none}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
@@ -88,9 +124,9 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
 <header><div class="wrap">
   <div>
     <h1>Lie detector</h1>
-    <p>Watches the voice, face and hands together and flags answers that look very different from how the person behaved when calm.</p>
+    <p>Learns how one person looks and sounds when they tell the truth and when they lie on purpose, then checks new answers against both patterns.</p>
   </div>
-  <div class="src">
+  <div class="row">
     <button id="cam" class="pri" type="button">Use camera and mic</button>
     <label class="btn" for="file">Upload a video<input id="file" type="file" accept="video/*"></label>
   </div>
@@ -101,69 +137,110 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
     <div class="stage" id="stage">
       <video id="video" playsinline></video>
       <canvas id="overlay"></canvas>
-      <span class="tag" id="tag" hidden>Baseline</span>
-      <div class="msg" id="msg"><strong>Loading face and hand models…</strong><br><span class="small" id="load">Starting</span></div>
+      <span class="tag" id="tag" hidden></span>
+      <span class="flash" id="flash" hidden></span>
+      <div class="prompt" id="prompt" hidden><span class="k" id="pk"></span><div class="q" id="pq"></div><div class="say" id="ps"></div></div>
+      <div class="msg" id="msg"><strong>Loading face, hand and body models…</strong><br><span class="small" id="load">Starting</span></div>
     </div>
-    <div class="ctl">
-      <button id="base" type="button" disabled>Record baseline (20 s)</button>
-      <input id="qtext" type="text" placeholder="Type the question (optional)" autocomplete="off">
-      <button id="ask" type="button" class="pri" disabled>Start answer</button>
-      <button id="reset" type="button" disabled>Reset</button>
+    <div class="row" style="margin-top:10px">
+      <label class="chk"><input type="checkbox" id="speak" checked> Read questions aloud</label>
+      <label class="chk">Tracking overlay
+        <select id="mesh"><option value="full">Full face mesh</option><option value="outline" selected>Outlines</option><option value="off">Off</option></select></label>
     </div>
-    <p id="status">Step 1: start the camera, or upload a video of someone talking.</p>
+    <div class="steps">
+      <div class="step">
+        <h3>1. Calibrate with known answers</h3>
+        <p>12 questions that have the same answer for everyone, like "Is snow cold?". The screen tells you to answer some truthfully and to lie on purpose on others. About two minutes.</p>
+        <div class="row"><button id="calib" type="button" class="pri" disabled>Start calibration</button><button id="stopcal" type="button" hidden>Stop</button><span class="small" id="calnote"></span></div>
+      </div>
+      <div class="step">
+        <h3>2. Ask your own questions</h3>
+        <p>Type a question, press Start answer, ask it, and let the person reply. You can also add known truths or lies here, for example while marking a video.</p>
+        <div class="row">
+          <input id="qtext" type="text" placeholder="Type the question (optional)" autocomplete="off">
+          <select id="kind" aria-label="What kind of answer"><option value="test">Unknown answer</option><option value="truth">Known truth</option><option value="lie">Known lie</option></select>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="ask" type="button" class="pri" disabled>Start answer</button>
+          <label class="chk"><input type="checkbox" id="auto" checked> Stop when the speaker goes quiet</label>
+          <button id="reset" type="button" disabled>Reset all</button>
+          <button id="save" type="button" disabled>Download results</button>
+        </div>
+      </div>
+    </div>
+    <p id="status">Step 1: start the camera. Calibration needs the live camera; videos can be marked by hand in step 2.</p>
   </div>
 
   <aside class="read" aria-live="polite">
-    <div class="small">Stress index, last 4 seconds</div>
-    <div class="big"><span id="score">–</span><span id="verdict">Record a baseline first</span></div>
+    <div class="small" id="scorelabel">Lie-pattern match, last 4 seconds</div>
+    <div class="big"><span id="score">–</span><span id="verdict">Calibrate first</span></div>
+    <div class="small" id="modelnote">No model yet.</div>
     <div class="chs">
       <div class="bar"><span>Voice</span><i><b id="b-voice" style="background:var(--voice)"></b></i><span id="n-voice">–</span></div>
       <div class="bar"><span>Face</span><i><b id="b-face" style="background:var(--face)"></b></i><span id="n-face">–</span></div>
       <div class="bar"><span>Hands</span><i><b id="b-hands" style="background:var(--hands)"></b></i><span id="n-hands">–</span></div>
+      <div class="bar"><span>Body</span><i><b id="b-body" style="background:var(--body)"></b></i><span id="n-body">–</span></div>
     </div>
-    <div class="small">Each cue, compared with the baseline</div>
+    <div class="small">Every cue, live. Bold cues are the ones your calibration found useful.</div>
     <div class="cues" id="cues"></div>
   </aside>
 </div></main>
 
-<div class="poly"><div class="wrap">
-  <div class="hd"><h2>Chart, last 30 seconds</h2><span class="small">Grey band: baseline. Red band: an answer.</span></div>
+<div class="band"><div class="wrap">
+  <div class="hd"><h2>Face, muscle by muscle</h2><span class="small">Facial Action Coding System units estimated from 52 face measurements, 20+ times a second</span></div>
+  <div class="facegrid">
+    <div><div class="small" style="margin-bottom:6px">Action units, raw intensity</div><div class="aus" id="aus"></div></div>
+    <div><div class="small" style="margin-bottom:6px">Emotion patterns, above your resting face</div><div class="chs" id="emos" style="margin:0"></div>
+      <div class="small" style="margin-top:12px">Head: <span id="headpose">–</span></div></div>
+    <div><div class="small" style="margin-bottom:6px">Events: micro-expressions, touches, shrugs</div><ul id="feed"><li><span></span>Nothing yet</li></ul></div>
+  </div>
+</div></div>
+
+<div class="band"><div class="wrap">
+  <div class="hd"><h2>Chart, last 30 seconds</h2><span class="small">Grey: known truth. Red: known lie. Blue: unknown answer.</span></div>
   <canvas id="chart"></canvas>
 </div></div>
 
-<section><div class="wrap">
-  <h2>Answers</h2>
-  <div id="log"><p class="empty">Scored answers show up here, one card per question.</p></div>
+<section class="band" id="sigsec"><div class="wrap">
+  <h2>Your lie signature</h2>
+  <div id="sig"><p class="empty">After calibration, this shows how your lies differed from your truths, and how often the model could tell them apart.</p></div>
 </div></section>
 
-<section style="padding-top:0"><div class="wrap cols">
+<section style="padding-top:0"><div class="wrap">
+  <h2>Answers</h2>
+  <div class="cards" id="log"><p class="empty">Scored answers show up here, one card per question.</p></div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
   <div>
-    <h2>How to run a test</h2>
+    <h2>How to get a useful result</h2>
     <ol>
-      <li>Sit facing the camera in even light, hands in view, in a quiet room.</li>
-      <li>Press <b>Record baseline</b>. For 20 seconds, answer easy, true questions: name, hometown, what you had for breakfast.</li>
-      <li>Type a question, press <b>Start answer</b>, ask it, and press <b>Finish answer</b> when the reply ends.</li>
-      <li>Mix in more easy, true questions. A score only means something next to the person's other scores.</li>
+      <li>Sit facing the camera in even light, head and shoulders in view, hands visible, in a quiet room. Use headphones if questions are read aloud.</li>
+      <li>Run the calibration. When it says lie, say the wrong answer as convincingly as you can.</li>
+      <li>Check the accuracy on your known answers. If it is near 6 of 12, your truths and lies looked the same, and later scores mean nothing.</li>
+      <li>Then ask real questions, and mix in more known truths and lies to keep the model honest.</li>
     </ol>
-    <p class="small">With an uploaded video, the baseline and answers follow the video's playback instead of the clock.</p>
   </div>
   <div class="note">
-    <h3 style="margin-bottom:8px">Read this before you trust a score</h3>
-    <p>No tool can reliably tell a lie from the truth, and that includes real polygraphs. Each cue here goes up with nerves, effort, surprise, embarrassment or a hard question, whether the person is lying or not. Some liars stay calm.</p>
-    <p>A high score means "this answer looked different from the baseline", not "this was a lie". Use it as a game or to study your own reactions. Never use it to accuse anyone.</p>
+    <h3>Read this before you trust a score</h3>
+    <p>People spotting lies by watching are right about 54% of the time, barely above a coin flip, and the cues themselves are weak. No tool, including a polygraph, can reliably tell a lie from the truth.</p>
+    <p>Calibrating on known answers helps, because it learns this one person instead of using folk rules. But a lie about whether snow is cold is not a lie with something at stake, and nerves on a hard true question can look just like lying. A high score means "this answer looked more like your practice lies". Never use it to accuse anyone.</p>
     <p class="small">Everything runs in this browser. No video or audio leaves the device.</p>
   </div>
 </div></section>
 
-<section style="padding-top:0"><div class="wrap">
-  <h2>What it measures</h2>
+<section class="band"><div class="wrap">
+  <h2>What it tracks, and what the research says</h2>
+  <p class="small" style="margin-top:-4px">Research support: <span class="ev some">some</span> small but repeated effect · <span class="ev mixed">mixed</span> inconsistent or untested · <span class="ev none">little</span> popular belief with little support. d is an effect size: 0.2 is small.</p>
   <table class="stack">
-    <thead><tr><th>Cue</th><th>Channel</th><th>How it is read</th></tr></thead>
+    <thead><tr><th>Cue</th><th>Channel</th><th>How it is measured</th><th>What studies found</th><th>Support</th></tr></thead>
     <tbody id="cuetable"></tbody>
   </table>
+  <h3 style="margin-top:24px">Sources</h3>
+  <ol id="sources" style="font-size:14px"></ol>
 </div></section>
 
-<footer><div class="wrap">Face and hand tracking by MediaPipe, running on the device. Voice analysis uses the Web Audio API.</div></footer>
+<footer><div class="wrap">Face, hand and body tracking by MediaPipe, running on the device. Voice analysis uses the Web Audio API.</div></footer>
 
 <script type="module" src="app.js"></script>
 </body>

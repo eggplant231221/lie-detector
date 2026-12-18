@@ -1,54 +1,39 @@
-import { FaceLandmarker, HandLandmarker, FilesetResolver, DrawingUtils } from './lib/vision_bundle.mjs';
+import { FaceLandmarker, HandLandmarker, PoseLandmarker, FilesetResolver, DrawingUtils } from './lib/vision_bundle.mjs';
+import { CUES, SOURCES, CHANNELS, QUESTIONS } from './research.js';
+import { AUS, EMOTIONS, makeSense, senseFrame, senseAudio } from './sense.js';
+import { feats, latency, train, predict, crossCheck, deviation, chanceOf, slice, mean, clamp } from './model.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
 const chart = $('chart'), cctx = chart.getContext('2d');
-const BASE_MS = 20000, LIVE_MS = 4000, CHART_MS = 30000;
+const LIVE_MS = 4000, CHART_MS = 30000, AFTER_MS = 2600;
+const CH_COL = { voice: 'var(--voice)', face: 'var(--face)', hands: 'var(--hands)', body: 'var(--body)' };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const srcNum = id => SOURCES.findIndex(s => s.id === id) + 1;
 
-// ---- Cue definitions -------------------------------------------------------
-// floor: smallest spread trusted from a short baseline. two: deviation in either direction counts.
-const CUES = [
-  { k: 'pitch',   ch: 'voice', name: 'Voice pitch',          floor: 8,    unit: v => v.toFixed(0) + ' Hz', how: 'Average pitch of voiced speech, found by autocorrelation. Stress tightens the vocal folds and raises it.' },
-  { k: 'pitchVar',ch: 'voice', name: 'Pitch wobble',          floor: 0.03, unit: v => (v * 100).toFixed(0) + '%', how: 'How much the pitch swings within the answer.' },
-  { k: 'jitter',  ch: 'voice', name: 'Voice tremor',          floor: 0.01, unit: v => (v * 100).toFixed(1) + '%', how: 'Frame-to-frame pitch instability, a rough measure of jitter.' },
-  { k: 'loud',    ch: 'voice', name: 'Loudness swings',       floor: 0.06, unit: v => (v * 100).toFixed(0) + '%', how: 'Spread of loudness while speaking.' },
-  { k: 'pauses',  ch: 'voice', name: 'Hesitation pauses',     floor: 3,    unit: v => v.toFixed(0) + '/min', how: 'Silences of 0.4 to 3 seconds in the middle of speech.' },
-  { k: 'latency', ch: 'voice', name: 'Delay before answering',floor: 0,    unit: v => v.toFixed(1) + ' s', how: 'Time from Start answer to the first sustained speech, compared with the other answers.' },
-  { k: 'blink',   ch: 'face',  name: 'Blink rate',            floor: 6,    two: true, unit: v => v.toFixed(0) + '/min', how: 'Blinks per minute from the eyelid blendshapes. Blinks tend to drop during effort and burst afterwards, so both directions count.' },
-  { k: 'gaze',    ch: 'face',  name: 'Looking away',          floor: 0.08, unit: v => (v * 100).toFixed(0) + '%', how: 'Share of time the eyes point well off-centre.' },
-  { k: 'micro',   ch: 'face',  name: 'Micro-expressions',     floor: 2,    unit: v => v.toFixed(0) + '/min', how: 'Flashes of fear, disgust, sadness, surprise or a one-sided smile that last under half a second.' },
-  { k: 'lip',     ch: 'face',  name: 'Lip pressing',          floor: 0.04, unit: v => (v * 100).toFixed(0), how: 'Lips pressed together or rolled in.' },
-  { k: 'brow',    ch: 'face',  name: 'Brow tension',          floor: 0.04, unit: v => (v * 100).toFixed(0), how: 'Brows lowered or pulled up in the middle.' },
-  { k: 'asym',    ch: 'face',  name: 'Lopsided expression',   floor: 0.03, unit: v => (v * 100).toFixed(0), how: 'Difference between the left and right sides of the smile and brows.' },
-  { k: 'head',    ch: 'face',  name: 'Head movement',         floor: 0.03, unit: v => v.toFixed(2), how: 'Speed of the nose tip, in face-widths per second.' },
-  { k: 'fidget',  ch: 'hands', name: 'Hand fidgeting',        floor: 0.08, unit: v => v.toFixed(2), how: 'Average speed of the 21 points of each hand, in hand-lengths per second.' },
-  { k: 'touch',   ch: 'hands', name: 'Touching the face',     floor: 0.05, unit: v => (v * 100).toFixed(0) + '%', how: 'Share of time a fingertip is on the face, a common self-soothing gesture.' },
-];
-const CH = { voice: 'var(--voice)', face: 'var(--face)', hands: 'var(--hands)' };
-const WEIGHT = { voice: 0.35, face: 0.45, hands: 0.2 };
+// ---- Static content ---------------------------------------------------------
+$('cuetable').innerHTML = CUES.map(c => `<tr><td><b>${c.name}</b></td><td>${CHANNELS[c.ch]}</td><td>${c.how}</td><td>${c.res} <span class="small">[${c.src.map(srcNum).join(', ')}]</span></td><td><span class="ev ${c.ev}">${c.ev === 'none' ? 'little' : c.ev}</span></td></tr>`).join('');
+$('sources').innerHTML = SOURCES.map(s => `<li><a href="${s.url}">${s.short}</a>: ${s.title}</li>`).join('');
+$('cues').innerHTML = CUES.map(c => `<div class="cue" id="c-${c.k}"><span class="d" style="background:${CH_COL[c.ch]}"></span><span>${c.name}</span><em>–</em></div>`).join('');
+$('aus').innerHTML = AUS.map(([k, n]) => `<div class="au" title="${n}"><span>${k}</span><i><b id="au-${k}"></b></i><span id="av-${k}">0</span></div>`).join('');
+$('aus').insertAdjacentHTML('afterend', '<div class="small" style="margin-top:6px">' + AUS.map(([k, n]) => k + ' ' + n.toLowerCase()).join(' · ') + '</div>');
+$('emos').innerHTML = EMOTIONS.map(([n]) => `<div class="bar"><span>${n}</span><i><b id="em-${n}" style="background:var(--face)"></b></i><span id="ev-${n}">0</span></div>`).join('');
 
-$('cuetable').innerHTML = CUES.map(c => `<tr><td>${c.name}</td><td>${c.ch[0].toUpperCase() + c.ch.slice(1)}</td><td>${c.how}</td></tr>`).join('');
-$('cues').innerHTML = CUES.map(c => `<div class="cue" id="c-${c.k}"><span class="d" style="background:${CH[c.ch]}"></span><span>${c.name}</span><em>–</em></div>`).join('');
-
-// ---- State -----------------------------------------------------------------
-let face = null, hands = null, drawer = null;
-let mode = null, t0 = 0, lastT = 0, lastVis = 0, lastLive = 0;
-let audioCtx = null, analyser = null, mediaSrc = null, micSrc = null, micStream = null, abuf = null;
+// ---- State --------------------------------------------------------------------
+let face, hands, body, drawer, fileset;
+let mode = null, t0 = 0, lastT = 0, lastVis = 0, lastLive = 0, lastPanel = 0, visN = 0, lastPose = null;
+let audioCtx, analyser, mediaSrc, micSrc, micStream, tbuf, fbuf;
 let S;
 function fresh() {
-  S = { frames: [], audio: [], events: [], segs: [], trace: [], base: null, cur: null,
-        prevNose: null, prevHands: {}, blinkOn: false, touchOn: false, micro: {}, noise: 0.01, lastPitch: 0, lastPitchT: 0 };
+  S = { frames: [], audio: [], events: [], segs: [], trace: [], items: [], model: null, cv: null, cur: null, pending: [],
+        sense: makeSense(), waiter: null, calib: null, lastBox: null, lastFrame: null, feedN: 0 };
 }
 fresh();
-
 const clock = () => mode === 'file' ? video.currentTime * 1000 : performance.now() - t0;
 const status = s => { $('status').textContent = s; };
-const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
-const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
-const sd = a => { if (a.length < 2) return null; const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
-const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---- Model loading ----------------------------------------------------------
+// ---- Models -------------------------------------------------------------------
 async function fetchBytes(url, onBytes) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(url + ' ' + r.status);
@@ -61,28 +46,27 @@ async function makeTask(Task, opts) {
   try { return await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'GPU' } }); }
   catch { return await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'CPU' } }); }
 }
-let fileset;
 async function loadModels() {
   let got = 0;
-  const show = n => { got += n; $('load').textContent = (got / 1048576).toFixed(1) + ' MB of about 11 MB received'; };
-  const [fb, hb] = await Promise.all([fetchBytes('models/face_landmarker.task', show), fetchBytes('models/hand_landmarker.task', show)]);
+  const show = n => { got += n; $('load').textContent = (got / 1048576).toFixed(1) + ' MB of about 17 MB received'; };
+  const [fb, hb, pb] = await Promise.all(['face_landmarker', 'hand_landmarker', 'pose_landmarker_lite'].map(n => fetchBytes(`models/${n}.task`, show)));
   $('load').textContent = 'Starting the tracking engine…';
-  fileset = await FilesetResolver.forVisionTasks(new URL('lib/wasm', location.href).href.replace(/\/$/, ''));
-  face = await makeTask(FaceLandmarker, { baseOptions: { modelAssetBuffer: fb }, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true });
+  fileset = await FilesetResolver.forVisionTasks(new URL('lib/wasm', location.href).href);
+  face = await makeTask(FaceLandmarker, { baseOptions: { modelAssetBuffer: fb }, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true });
   hands = await makeTask(HandLandmarker, { baseOptions: { modelAssetBuffer: hb }, runningMode: 'VIDEO', numHands: 2 });
+  body = await makeTask(PoseLandmarker, { baseOptions: { modelAssetBuffer: pb }, runningMode: 'VIDEO', numPoses: 1 });
   drawer = new DrawingUtils(octx);
   showMsg('<strong>Ready.</strong><br>Start the camera, or upload a video of someone talking.');
 }
-loadModels().catch(e => showMsg('<strong>The tracking models did not load.</strong><br><span class="small">' + String(e.message || e).replace(/[<>&]/g, '') + '</span>'));
-
+loadModels().catch(e => showMsg('<strong>The tracking models did not load.</strong><br><span class="small">' + esc(e.message || e) + '</span>'));
 function showMsg(html) { const m = $('msg'); if (html) { m.innerHTML = html; m.hidden = false; } else m.hidden = true; }
 
-// ---- Sources ---------------------------------------------------------------
+// ---- Sources ------------------------------------------------------------------
 function ensureAudio() {
   if (!audioCtx) {
     audioCtx = new AudioContext();
-    analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
-    abuf = new Float32Array(analyser.fftSize);
+    analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0;
+    tbuf = new Float32Array(analyser.fftSize); fbuf = new Float32Array(analyser.frequencyBinCount);
   }
   audioCtx.resume();
 }
@@ -91,11 +75,14 @@ function stopMic() {
   if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
 }
 function begin(m) {
+  stopCalibration();
   mode = m; fresh(); t0 = performance.now(); lastT = 0;
   $('stage').classList.toggle('mirror', m === 'live');
-  $('base').disabled = false; $('reset').disabled = false; $('ask').disabled = true;
-  setScore(null); renderLog();
-  status(m === 'live' ? 'Step 2: record a baseline while answering easy, true questions.' : 'Step 2: press Record baseline while a calm, honest stretch of the video plays.');
+  for (const id of ['ask', 'reset', 'save']) $(id).disabled = false;
+  $('calib').disabled = m !== 'live';
+  $('calnote').textContent = m === 'live' ? '' : 'Calibration needs the live camera. For a video, mark known truths and lies in step 2.';
+  setAskIdle(); renderAll();
+  status(m === 'live' ? 'Step 2: run the calibration.' : 'Play the video. Mark at least 3 known truths (and ideally 3 known lies) with step 2, then unknown answers.');
 }
 
 $('cam').addEventListener('click', async () => {
@@ -106,15 +93,14 @@ $('cam').addEventListener('click', async () => {
       video: { width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     stopMic(); if (mediaSrc) mediaSrc.disconnect(analyser);
-    micStream = st;
-    micSrc = audioCtx.createMediaStreamSource(st); micSrc.connect(analyser);
+    micStream = st; micSrc = audioCtx.createMediaStreamSource(st); micSrc.connect(analyser);
     video.removeAttribute('src'); video.controls = false; video.muted = true;
     video.srcObject = new MediaStream(st.getVideoTracks());
     await video.play();
     showMsg(null); begin('live');
   } catch (e) {
-    showMsg('<strong>The camera or microphone is not available here.</strong><br>Inside Claude\'s viewer, pages cannot use the camera. Upload a recorded video instead, or open this app from your own web server to use it live.');
-    status('Camera blocked: ' + (e.name || 'error') + '. Upload a video to continue.');
+    showMsg('<strong>The camera or microphone is not available.</strong><br>Allow access in the browser, or upload a recorded video instead.');
+    status('Camera blocked: ' + (e.name || 'error') + '.');
   }
 });
 
@@ -128,392 +114,396 @@ $('file').addEventListener('change', async e => {
   if (video.src) URL.revokeObjectURL(video.src);
   video.src = URL.createObjectURL(f); video.muted = false; video.controls = true;
   showMsg(null); begin('file');
-  try { await video.play(); } catch { status('Press play on the video, then record a baseline.'); }
+  try { await video.play(); } catch { status('Press play on the video.'); }
   e.target.value = '';
 });
 
-// ---- Baseline and answers --------------------------------------------------
-$('base').addEventListener('click', () => {
-  if (S.cur) return;
-  S.segs = S.segs.filter(s => s.kind !== 'base'); S.base = null;
-  S.cur = { kind: 'base', label: 'Baseline', t0: clock() };
-  $('base').disabled = true; $('ask').disabled = true;
-  $('tag').textContent = 'Baseline'; $('tag').hidden = false;
-  if (mode === 'file' && video.paused) video.play();
-});
+// ---- Answer recording -----------------------------------------------------------
+function setAskIdle() { $('ask').textContent = 'Start answer'; $('ask').classList.remove('rec'); $('ask').classList.add('pri'); $('tag').hidden = true; }
 
-$('ask').addEventListener('click', () => {
-  if (S.cur && S.cur.kind === 'q') return finishAnswer();
-  const n = S.segs.filter(s => s.kind === 'q').length + 1;
-  S.cur = { kind: 'q', label: 'Q' + n, text: $('qtext').value.trim(), t0: clock() };
+function startSeg(kind, text, label) {
+  const n = S.segs.filter(s => s.kind === kind).length + 1;
+  S.cur = { kind, text, label: label || ({ truth: 'T', lie: 'L', test: 'Q' }[kind] + n), t0: clock() };
+  $('tag').textContent = { truth: 'Known truth', lie: 'Known lie', test: 'Answer' }[kind] + ' ' + n; $('tag').hidden = false;
+  return S.cur;
+}
+function endSeg() {
+  const s = S.cur; if (!s) return null;
+  s.t1 = clock(); S.cur = null; $('tag').hidden = true;
+  s.latency = latency(S, s.t0, s.t1);
+  S.segs.push(s); S.pending.push(s);
+  return s;
+}
+// resolves once the speaker has talked and then gone quiet, or after a time limit
+function waitForAnswerEnd(seg, maxMs = 8000) {
+  return new Promise(resolve => { S.waiter = { seg, resolve, maxMs }; });
+}
+function checkWaiter(t) {
+  const w = S.waiter; if (!w) return;
+  const A = slice(S.audio, w.seg.t0, t), spoke = A.filter(x => x.voiced).length * 16 > 300;
+  const lastV = [...A].reverse().find(x => x.voiced)?.t ?? w.seg.t0;
+  if ((spoke && t - lastV > 1100) || t - w.seg.t0 > w.maxMs || (!spoke && t - w.seg.t0 > 6500)) { S.waiter = null; w.resolve(); }
+}
+
+$('ask').addEventListener('click', async () => {
+  if (S.calib) return;
+  if (S.cur) { finishManual(); return; }
+  const kind = $('kind').value;
+  const s = startSeg(kind, $('qtext').value.trim());
   $('ask').textContent = 'Finish answer'; $('ask').classList.replace('pri', 'rec');
-  $('base').disabled = true;
-  $('tag').textContent = 'Answer ' + n; $('tag').hidden = false;
-  status('Recording the answer. Press Finish answer when the reply is over.');
+  status('Recording the answer…');
   if (mode === 'file' && video.paused) video.play();
+  if ($('auto').checked) { await waitForAnswerEnd(s, 20000); if (S.cur === s) finishManual(); }
 });
-
-function finishAnswer() {
-  const s = S.cur; s.t1 = clock(); S.cur = null;
-  $('ask').textContent = 'Start answer'; $('ask').classList.replace('rec', 'pri');
-  $('base').disabled = false; $('tag').hidden = true; $('qtext').value = '';
-  const prevLat = S.segs.filter(x => x.kind === 'q' && x.latency != null).map(x => x.latency);
-  s.latency = latency(s.t0, s.t1);
-  const f = feats(s.t0, s.t1);
-  f.latency = s.latency;
-  s.result = score(f, prevLat);
-  s.quality = quality(s.t0, s.t1);
-  S.segs.push(s);
-  renderLog();
-  status(`${s.label} scored ${Math.round(s.result.total * 100)}. Ask another, and mix in easy, true questions for comparison.`);
+function finishManual() {
+  S.waiter = null;
+  const s = endSeg(); setAskIdle(); $('qtext').value = '';
+  if (s) status(`${s.label} recorded. Scoring once 2.5 more seconds have passed, to catch blinks after the answer.`);
 }
 
-function finishBaseline() {
-  const s = S.cur; s.t1 = clock(); S.cur = null; S.segs.push(s);
-  $('tag').hidden = true; $('base').disabled = false;
-  const wins = [];
-  for (let a = s.t0; a + 2000 <= s.t1; a += 1000) wins.push(feats(a, a + 2000));
-  const whole = feats(s.t0, s.t1);
-  const m = {}, sp = {};
-  for (const c of CUES) {
-    if (c.k === 'latency') continue;
-    const vals = wins.map(w => w[c.k]).filter(v => v != null);
-    m[c.k] = whole[c.k] ?? mean(vals);
-    sp[c.k] = sd(vals);
+// once the after-answer window has passed, turn a segment into a known item or a scored answer
+function processPending(t) {
+  for (const s of S.pending.slice()) {
+    if (t < s.t1 + AFTER_MS) continue;
+    S.pending.splice(S.pending.indexOf(s), 1);
+    s.f = feats(S, s.t0, s.t1, s);
+    s.quality = quality(s.t0, s.t1);
+    if (s.kind === 'test') scoreAnswer(s);
+    else if (!s.noSpeech) { S.items.push({ kind: s.kind, f: s.f, seg: s }); retrain(); }
+    renderAll();
   }
-  S.base = { m, s: sp };
-  const q = quality(s.t0, s.t1);
-  $('ask').disabled = false;
-  status('Baseline saved. Step 3: type a question, press Start answer, then ask it.' + (q.length ? ' Note: ' + q.join(' ') : ''));
-}
-
-$('reset').addEventListener('click', () => {
-  if (S.cur && S.cur.kind === 'q') { $('ask').textContent = 'Start answer'; $('ask').classList.replace('rec', 'pri'); }
-  begin(mode); $('tag').hidden = true;
-});
-
-// ---- Per-frame analysis ----------------------------------------------------
-const MICRO = {
-  'Surprise':          b => (b.eyeWideLeft + b.eyeWideRight) / 2 * 0.6 + b.browInnerUp * 0.4,
-  'Worry':             b => b.browInnerUp,
-  'Anger':             b => (b.browDownLeft + b.browDownRight) / 2,
-  'Disgust':           b => (b.noseSneerLeft + b.noseSneerRight) / 2,
-  'Sadness':           b => (b.mouthFrownLeft + b.mouthFrownRight) / 2,
-  'Fear':              b => (b.mouthStretchLeft + b.mouthStretchRight) / 2,
-  'One-sided smile':   b => Math.abs(b.mouthSmileLeft - b.mouthSmileRight),
-};
-const TIPS = [4, 8, 12, 16, 20];
-
-function analyse(t, now) {
-  const fr = face.detectForVideo(video, now);
-  const hr = hands.detectForVideo(video, now);
-  const lm = fr.faceLandmarks?.[0];
-  const F = { t, face: !!lm, hands: hr.landmarks.length, fidget: 0, touch: false };
-  let box = null;
-  if (lm) {
-    const b = {}; for (const c of fr.faceBlendshapes[0].categories) b[c.categoryName] = c.score;
-    const blink = (b.eyeBlinkLeft + b.eyeBlinkRight) / 2;
-    if (!S.blinkOn && blink > 0.5) { S.blinkOn = true; S.events.push({ t, type: 'blink' }); }
-    else if (S.blinkOn && blink < 0.3) S.blinkOn = false;
-    if (blink < 0.4) {
-      const h = ((b.eyeLookOutLeft - b.eyeLookInLeft) + (b.eyeLookInRight - b.eyeLookOutRight)) / 2;
-      const v = ((b.eyeLookUpLeft + b.eyeLookUpRight) - (b.eyeLookDownLeft + b.eyeLookDownRight)) / 2;
-      F.gaze = Math.hypot(h, v);
-    }
-    F.lip = (b.mouthPressLeft + b.mouthPressRight + b.mouthRollLower + b.mouthRollUpper) / 4;
-    F.brow = (b.browDownLeft + b.browDownRight) / 2 * 0.6 + b.browInnerUp * 0.4;
-    F.asym = Math.abs(b.mouthSmileLeft - b.mouthSmileRight) + Math.abs(b.browDownLeft - b.browDownRight) / 2;
-    const fw = dist(lm[234], lm[454]) || 0.1;
-    if (S.prevNose && t > S.prevNose.t) F.head = Math.min(3, dist(lm[1], S.prevNose.p) / fw / ((t - S.prevNose.t) / 1000));
-    S.prevNose = { p: lm[1], t };
-    // micro-expressions: a short spike above the slow average
-    for (const [name, fn] of Object.entries(MICRO)) {
-      const v = fn(b), st = S.micro[name] ??= { ema: v, on: 0 };
-      const d = v - st.ema;
-      if (!st.on && d > 0.18) st.on = t;
-      else if (st.on && d < 0.08) {
-        const dur = t - st.on; st.on = 0;
-        if (dur >= 40 && dur <= 500) S.events.push({ t, type: 'micro', name });
-      }
-      if (st.on && t - st.on > 1500) st.on = 0;
-      st.ema += (v - st.ema) * (st.on ? 0.01 : 0.04);
-    }
-    let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
-    for (const p of lm) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-    const pad = (x1 - x0) * 0.08; box = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
-  }
-  const seen = {}, moves = [];
-  hr.landmarks.forEach((h, i) => {
-    const key = hr.handedness[i]?.[0]?.categoryName || 'h' + i;
-    const prev = S.prevHands[key], size = dist(h[0], h[9]) || 0.1;
-    if (prev && t > prev.t && t - prev.t < 300) {
-      let s = 0; for (let j = 0; j < 21; j++) s += dist(h[j], prev.p[j]);
-      moves.push(Math.min(5, s / 21 / size / ((t - prev.t) / 1000)));
-    }
-    seen[key] = { p: h, t };
-    if (box && TIPS.some(j => h[j].x > box.x0 && h[j].x < box.x1 && h[j].y > box.y0 && h[j].y < box.y1)) F.touch = true;
-  });
-  S.prevHands = seen;
-  F.fidget = moves.length ? Math.max(...moves) : 0;
-  if (F.touch && !S.touchOn) S.events.push({ t, type: 'touch' });
-  S.touchOn = F.touch;
-  S.frames.push(F);
-  draw(fr, hr, box);
-}
-
-function draw(fr, hr, box) {
-  const w = video.videoWidth, h = video.videoHeight;
-  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
-  octx.clearRect(0, 0, w, h);
-  const lw = Math.max(1.5, w / 500);
-  const fc = '#f06bc4', hc = '#ffffff';
-  for (const lm of fr.faceLandmarks || []) {
-    for (const set of [FaceLandmarker.FACE_LANDMARKS_FACE_OVAL, FaceLandmarker.FACE_LANDMARKS_LIPS, FaceLandmarker.FACE_LANDMARKS_LEFT_EYE, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE, FaceLandmarker.FACE_LANDMARKS_LEFT_EYEBROW, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYEBROW, FaceLandmarker.FACE_LANDMARKS_LEFT_IRIS, FaceLandmarker.FACE_LANDMARKS_RIGHT_IRIS])
-      drawer.drawConnectors(lm, set, { color: fc, lineWidth: lw });
-  }
-  for (const lm of hr.landmarks || []) {
-    drawer.drawConnectors(lm, HandLandmarker.HAND_CONNECTIONS, { color: hc, lineWidth: lw * 1.6 });
-    drawer.drawLandmarks(lm, { color: '#1f5fbf', fillColor: hc, radius: lw * 1.5, lineWidth: lw * 0.6 });
-  }
-  if (box && S.touchOn) {
-    octx.strokeStyle = '#ff5b4a'; octx.lineWidth = lw * 2; octx.setLineDash([lw * 4, lw * 3]);
-    octx.strokeRect(box.x0 * w, box.y0 * h, (box.x1 - box.x0) * w, (box.y1 - box.y0) * h); octx.setLineDash([]);
-  }
-}
-
-// ---- Audio -----------------------------------------------------------------
-function pitchOf(buf, sr) {
-  const n = buf.length, minL = Math.floor(sr / 400), maxL = Math.floor(sr / 70), m = n - maxL;
-  let mu = 0; for (let i = 0; i < n; i++) mu += buf[i]; mu /= n;
-  let e0 = 0; for (let i = 0; i < m; i++) e0 += (buf[i] - mu) ** 2;
-  if (e0 <= 0) return 0;
-  let best = 0, bl = 0; const r = new Float32Array(maxL + 2);
-  for (let L = minL; L <= maxL + 1; L++) {
-    let s = 0, eL = 0;
-    for (let i = 0; i < m; i++) { const b = buf[i + L] - mu; s += (buf[i] - mu) * b; eL += b * b; }
-    r[L] = s / Math.sqrt(e0 * eL || 1);
-  }
-  // first strong peak avoids octave errors
-  const top = Math.max(...r.subarray(minL, maxL + 1));
-  for (let L = minL + 1; L <= maxL; L++) if (r[L] > r[L - 1] && r[L] >= r[L + 1] && r[L] > top * 0.9) { best = r[L]; bl = L; break; }
-  if (best < 0.55 || !bl) return 0;
-  const a = r[bl - 1], b = r[bl], c = r[bl + 1], sh = (a - c) / (2 * (a - 2 * b + c) || 1);
-  return sr / (bl + clamp(sh, -1, 1));
-}
-function sampleAudio(t) {
-  if (!analyser) return;
-  analyser.getFloatTimeDomainData(abuf);
-  let s = 0; for (let i = 0; i < abuf.length; i++) s += abuf[i] * abuf[i];
-  const rms = Math.sqrt(s / abuf.length);
-  if (rms < S.noise * 2.5) S.noise += (rms - S.noise) * 0.02; else S.noise *= 1.0005;
-  S.noise = clamp(S.noise, 0.0008, 0.05);
-  const voiced = rms > Math.max(0.006, S.noise * 3);
-  let pitch = 0, jit = null;
-  if (voiced) {
-    pitch = pitchOf(abuf, audioCtx.sampleRate);
-    if (pitch && S.lastPitch && t - S.lastPitchT < 120) { const j = Math.abs(pitch - S.lastPitch) / S.lastPitch; if (j < 0.2) jit = j; }
-    if (pitch) { S.lastPitch = pitch; S.lastPitchT = t; }
-  }
-  S.audio.push({ t, rms, voiced, pitch, jit });
-}
-
-// ---- Features and scoring ---------------------------------------------------
-function slice(arr, a, b) {
-  let lo = 0, hi = arr.length;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m].t < a) lo = m + 1; else hi = m; }
-  const out = []; for (let i = lo; i < arr.length && arr[i].t <= b; i++) out.push(arr[i]);
-  return out;
-}
-function feats(a, b) {
-  const F = slice(S.frames, a, b), A = slice(S.audio, a, b), E = slice(S.events, a, b);
-  const ff = F.filter(f => f.face), mins = Math.max((b - a) / 60000, 1 / 60);
-  const faceMins = F.length ? mins * ff.length / F.length : 0;
-  const pick = k => ff.map(f => f[k]).filter(v => v != null);
-  const o = {};
-  if (ff.length >= 5) {
-    o.blink = E.filter(e => e.type === 'blink').length / faceMins;
-    o.micro = E.filter(e => e.type === 'micro').length / faceMins;
-    const g = pick('gaze'); o.gaze = g.length ? g.filter(v => v > 0.35).length / g.length : null;
-    o.lip = mean(pick('lip')); o.brow = mean(pick('brow')); o.asym = mean(pick('asym')); o.head = mean(pick('head'));
-  }
-  if (F.length >= 5) { o.fidget = mean(F.map(f => f.fidget)); o.touch = F.filter(f => f.touch).length / F.length; }
-  const P = A.filter(x => x.pitch).map(x => x.pitch);
-  if (P.length >= 8) {
-    const m = mean(P); o.pitch = m; o.pitchVar = sd(P) / m;
-    const J = A.map(x => x.jit).filter(v => v != null); o.jitter = J.length >= 5 ? mean(J) : null;
-    const R = A.filter(x => x.voiced).map(x => x.rms); o.loud = sd(R) / mean(R);
-    let pauses = 0, spoke = false, silStart = null;
-    for (const x of A) {
-      if (x.voiced) { if (spoke && silStart != null) { const d = x.t - silStart; if (d >= 400 && d <= 3000) pauses++; } spoke = true; silStart = null; }
-      else if (silStart == null) silStart = x.t;
-    }
-    o.pauses = pauses / mins;
-  }
-  return o;
-}
-function latency(a, b) {
-  const A = slice(S.audio, a, b); let run = null;
-  for (const x of A) {
-    if (x.voiced) { run ??= x.t; if (x.t - run >= 150) return (run - a) / 1000; } else run = null;
-  }
-  return null;
 }
 function quality(a, b) {
   const F = slice(S.frames, a, b), A = slice(S.audio, a, b), out = [];
-  if (F.length && F.filter(f => f.face).length / F.length < 0.6) out.push('The face was out of view for much of it.');
-  if (A.filter(x => x.pitch).length < 15) out.push('Little speech was heard.');
-  if (F.length && F.filter(f => f.hands).length / F.length < 0.2) out.push('The hands were mostly out of view.');
+  if (F.length && F.filter(f => f.face).length / F.length < 0.6) out.push('Face out of view for much of it.');
+  if (A.filter(x => x.pitch).length < 8) out.push('Little speech heard.');
   return out;
 }
-function score(f, prevLat) {
-  const base = S.base, cues = [], ch = { voice: [], face: [], hands: [] };
-  for (const c of CUES) {
-    const v = f[c.k]; if (v == null) continue;
-    let z;
-    if (c.k === 'latency') {
-      const ref = prevLat && prevLat.length >= 2 ? prevLat.slice().sort((x, y) => x - y)[prevLat.length >> 1] : 1.2;
-      z = (v - ref) / 0.6;
-    } else {
-      if (base.m[c.k] == null) continue;
-      const spread = Math.max(base.s[c.k] ?? 0, c.floor);
-      z = (v - base.m[c.k]) / spread;
-    }
-    const s = clamp(((c.two ? Math.abs(z) : z) - 0.5) / 2.5);
-    cues.push({ ...c, v, z, s }); ch[c.ch].push(s);
-  }
-  const chs = {}; let tot = 0, wt = 0;
-  for (const k in ch) { chs[k] = ch[k].length ? mean(ch[k]) : null; if (chs[k] != null) { tot += chs[k] * WEIGHT[k]; wt += WEIGHT[k]; } }
-  // a few strongly deviating cues should lift the total even when the rest are calm
-  const peak = cues.length ? mean(cues.map(c => c.s).sort((a, b) => b - a).slice(0, 3)) : 0;
-  const total = wt ? clamp((tot / wt) * 0.6 + peak * 0.4) : 0;
-  return { cues, ch: chs, total };
+function retrain() {
+  const T = S.items.filter(i => i.kind === 'truth').length, L = S.items.filter(i => i.kind === 'lie').length;
+  if (T >= 3 && L >= 3) { S.model = train(S.items); S.cv = crossCheck(S.items); }
+  else { S.model = null; S.cv = null; }
+  for (const s of S.segs) if (s.kind === 'test' && s.f) scoreAnswer(s);
 }
-const verdict = x => x < 0.3 ? 'Matches the baseline' : x < 0.55 ? 'Elevated stress cues' : 'Strong stress cues';
+function scoreAnswer(s) {
+  const truths = S.items.filter(i => i.kind === 'truth').map(i => i.f);
+  if (S.model?.used.length) { s.r = predict(S.model, s.f); s.how = 'model'; }
+  else if (truths.length >= 3) { s.r = deviation(truths, s.f); s.how = 'dev'; }
+  else { s.r = null; s.how = null; }
+}
 
-// ---- Readout ---------------------------------------------------------------
-function setScore(r) {
-  $('score').textContent = r ? Math.round(r.total * 100) : '–';
-  $('score').style.color = r && r.total >= 0.55 ? 'var(--red)' : '';
-  $('verdict').textContent = r ? verdict(r.total) : (mode ? 'Record a baseline first' : 'Start a source');
-  for (const k of ['voice', 'face', 'hands']) {
-    const v = r?.ch[k];
+// ---- Guided calibration ------------------------------------------------------------
+function buildPlan() {
+  const qs = QUESTIONS.slice().sort(() => Math.random() - 0.5).slice(0, 12);
+  for (;;) {
+    const kinds = ['truth', 'truth', 'truth', 'truth', 'truth', 'truth', 'lie', 'lie', 'lie', 'lie', 'lie', 'lie'].sort(() => Math.random() - 0.5);
+    if (!kinds.some((k, i) => i >= 2 && k === kinds[i - 1] && k === kinds[i - 2]) && kinds[0] === 'truth') return qs.map((q, i) => ({ q: q[0], ans: q[1], kind: kinds[i] }));
+  }
+}
+function prompt(kind, q, say) {
+  $('prompt').hidden = !kind && !q;
+  $('pk').textContent = kind || ''; $('pk').hidden = !kind; $('pk').classList.toggle('lie', /lie/i.test(kind || ''));
+  $('pq').textContent = q || ''; $('ps').textContent = say || '';
+}
+function speak(text) {
+  return new Promise(res => {
+    if (!$('speak').checked || !('speechSynthesis' in window)) return res();
+    const u = new SpeechSynthesisUtterance(text); u.rate = 1.05;
+    let done = false; const fin = () => { if (!done) { done = true; setTimeout(res, 250); } };
+    u.onend = fin; u.onerror = fin; setTimeout(fin, 5000);
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+}
+function stopCalibration() {
+  if (!S?.calib) return;
+  S.calib.stop = true; S.waiter?.resolve(); S.waiter = null; window.speechSynthesis?.cancel();
+}
+$('stopcal').addEventListener('click', stopCalibration);
+$('calib').addEventListener('click', async () => {
+  if (S.calib || S.cur || mode !== 'live') return;
+  const cal = S.calib = { stop: false };
+  $('calib').disabled = true; $('stopcal').hidden = false; $('ask').disabled = true;
+  S.items = S.items.filter(i => !i.seg.cal); S.segs = S.segs.filter(s => !s.cal);
+  try {
+    prompt('Get ready', 'Look at the camera, sit still and stay quiet', 'Measuring your resting face and the room noise');
+    const r0 = clock(); await sleep(6000); if (cal.stop) throw 0;
+    const F = slice(S.frames, r0 + 1000, clock()).filter(f => f.yaw != null);
+    if (F.length > 10) {
+      const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+      S.sense.neutral = { yaw: med(F.map(f => f.yaw)), pitch: med(F.map(f => f.pitch)) };
+      const sw = slice(S.frames, r0, clock()).filter(f => f.sw).map(f => f.sw); if (sw.length > 10) S.sense.neutralSw = med(sw);
+    }
+    const plan = buildPlan();
+    for (let i = 0; i < plan.length; i++) {
+      const p = plan[i], say = p.kind === 'lie' ? (p.ans === 'Yes' ? 'No' : 'Yes') : p.ans;
+      const label = p.kind === 'lie' ? 'Lie on purpose' : 'Tell the truth';
+      prompt(`${label} · ${i + 1} of ${plan.length}`, p.q, `Say "${say}" ${p.kind === 'lie' ? 'and make it convincing' : ''}`);
+      status(`Calibration question ${i + 1} of ${plan.length}.`);
+      await speak(p.q); if (cal.stop) throw 0;
+      const s = startSeg(p.kind, p.q + ` (said "${say}")`); s.cal = true;
+      await waitForAnswerEnd(s); if (cal.stop) throw 0;
+      const done = endSeg();
+      if (!slice(S.audio, done.t0, done.t1).some(x => x.pitch)) done.noSpeech = true;
+      prompt(done.noSpeech ? 'No answer heard' : 'Got it', 'Next question coming…', '');
+      await sleep(AFTER_MS + 300); if (cal.stop) throw 0;
+    }
+    prompt('Calibration done', 'Building your truth and lie patterns', '');
+    await sleep(400);
+    processPending(clock() + AFTER_MS);
+    const acc = S.cv ? `${S.cv.right} of ${S.cv.n}` : 'not enough answers';
+    status(`Calibration done. On your known answers the model was right ${acc}. See "Your lie signature" below, then ask real questions.`);
+    setTimeout(() => prompt(), 2500);
+    $('sigsec').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  } catch {
+    if (S.cur) { S.cur = null; $('tag').hidden = true; }
+    prompt(); status('Calibration stopped.');
+  }
+  S.calib = null; $('calib').disabled = mode !== 'live'; $('stopcal').hidden = true; $('ask').disabled = false;
+});
+
+$('reset').addEventListener('click', () => { if (mode) begin(mode); prompt(); });
+$('save').addEventListener('click', () => {
+  const out = {
+    when: new Date().toString(),
+    model: S.model && { used: S.model.used.map(c => ({ cue: c.name, truthMean: c.mT, lieMean: c.mL, d: c.d })), crossCheck: S.cv && { right: S.cv.right, of: S.cv.n } },
+    answers: S.segs.map(s => ({ label: s.label, kind: s.kind, text: s.text, seconds: (s.t1 - s.t0) / 1000, latency: s.latency, lieMatch: s.r?.p, features: s.f })),
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }));
+  a.download = 'lie-detector-results.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+// ---- Rendering ---------------------------------------------------------------------
+const verdict = (p, how) => how === 'dev'
+  ? (p < 0.3 ? 'Like your truthful answers' : p < 0.55 ? 'Somewhat different' : 'Very different from your truths')
+  : (p < 0.35 ? 'Closer to your truth pattern' : p <= 0.65 ? 'Unclear' : 'Closer to your lie pattern');
+
+function setLive(r, how) {
+  $('scorelabel').textContent = how === 'dev' ? 'Difference from your known truths, last 4 seconds' : 'Lie-pattern match, last 4 seconds';
+  $('score').textContent = r ? Math.round(r.p * 100) + (how === 'model' ? '%' : '') : '–';
+  $('score').style.color = r && r.p > 0.65 ? 'var(--red)' : '';
+  $('verdict').textContent = r ? verdict(r.p, how) : (mode ? 'Calibrate first' : 'Start a source');
+  const byCh = { voice: [], face: [], hands: [], body: [] };
+  for (const c of r?.parts || []) byCh[c.ch].push(how === 'model' ? clamp(c.z / 2 * 0.5 + 0.5) : c.s);
+  for (const k in byCh) {
+    const v = byCh[k].length ? mean(byCh[k]) : null;
     $('b-' + k).style.width = v == null ? '0' : (v * 100).toFixed(0) + '%';
     $('n-' + k).textContent = v == null ? '–' : Math.round(v * 100);
   }
-  const byK = {}; (r?.cues || []).forEach(c => byK[c.k] = c);
+}
+function setCueList(f, r) {
+  const used = new Set((S.model?.used || []).map(c => c.k));
+  const parts = Object.fromEntries((r?.parts || []).map(p => [p.k, p]));
   for (const c of CUES) {
-    const el = $('c-' + c.k), x = byK[c.k];
-    el.classList.toggle('hot', !!x && x.s > 0.5);
-    el.querySelector('em').textContent = x ? `${c.unit(x.v)} · ${x.z >= 0 ? '+' : '−'}${Math.abs(x.z).toFixed(1)} sd` : '–';
+    const el = $('c-' + c.k), v = f?.[c.k], p = parts[c.k];
+    el.classList.toggle('used', used.has(c.k));
+    el.classList.toggle('hot', !!p && (p.s > 0.5 || p.z > 1));
+    el.querySelector('em').textContent = v == null ? '–' : c.unit(v);
   }
 }
-
-function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function renderModelNote() {
+  const m = S.model, T = S.items.filter(i => i.kind === 'truth').length, L = S.items.filter(i => i.kind === 'lie').length;
+  $('modelnote').textContent = m
+    ? `Model from ${T} truths and ${L} lies, using ${m.used.length} cues. Right on ${S.cv.right} of ${S.cv.n} known answers.`
+    : T >= 3 ? `${T} known truths, ${L} known lies. Add ${Math.max(0, 3 - L)} more known lies for a truth/lie model.`
+    : `${T} known truths, ${L} known lies so far. Calibrate, or mark known answers.`;
+}
+function renderSig() {
+  const m = S.model;
+  if (!m) { $('sig').innerHTML = '<p class="empty">After calibration, this shows how your lies differed from your truths, and how often the model could tell them apart.</p>'; return; }
+  const cv = S.cv, chance = chanceOf(cv.right, cv.n);
+  const good = cv.n && cv.right / cv.n >= 0.75 && chance < 0.1;
+  const dots = S.items.map((it, i) => { const r = cv.res[i]; const col = !r ? 'var(--mute)' : r.ok ? 'var(--ink)' : 'var(--red)'; return `<i style="background:${col}" title="${esc(it.seg.text || it.seg.label)}">${it.kind === 'lie' ? 'L' : 'T'}</i>`; }).join('');
+  const rows = m.cues.slice().sort((a, b) => Math.abs(b.dShr) - Math.abs(a.dShr)).slice(0, 12).map(c => {
+    const w = clamp(Math.abs(c.dShr) / 2.5) * 50, left = c.dShr >= 0 ? 50 : 50 - w;
+    const dir = c.dShr >= 0 ? 'more when lying' : 'less when lying';
+    return `<div class="sigrow"><span>${c.name}</span><span class="axis"><b style="left:${left}%;width:${w}%;background:${c.dShr >= 0 ? 'var(--red)' : CH_COL[c.ch]}"></b></span><span class="small">${Math.abs(c.dShr) < 0.35 ? 'no change' : dir}</span></div>`;
+  }).join('');
+  $('sig').innerHTML = `<div class="sig">
+    <div>
+      <div class="small">Right on your known answers, each one left out and predicted</div>
+      <div class="acc" style="${good ? '' : 'color:var(--red)'}">${cv.right} of ${cv.n}</div>
+      <div class="dots">${dots}</div>
+      <p class="small">T = truth, L = lie. Dark = predicted right, red = wrong. Guessing would get ${cv.right} or more right ${(chance * 100).toFixed(0)}% of the time.</p>
+      <p>${good ? 'Your practice lies looked clearly different from your truths. Scores on new answers are worth looking at, though real lies may look different from practice ones.' : 'Your truths and lies did not separate well. Treat scores on new answers as noise. Try again with clearer light, hands in view, and run more known questions.'}</p>
+    </div>
+    <div>
+      <div class="small" style="margin-bottom:6px">How your lies differed from your truths (bar length = effect size, centre line = no difference)</div>
+      ${rows}
+      <p class="small">${m.used.length} cues with a clear difference are used for scoring: ${m.used.map(c => c.name.toLowerCase()).join(', ') || 'none'}.</p>
+    </div></div>`;
+}
 function renderLog() {
-  const qs = S.segs.filter(s => s.kind === 'q');
+  const qs = S.segs.filter(s => s.kind === 'test' || (s.f && !s.cal)).filter(s => s.f);
   if (!qs.length) { $('log').innerHTML = '<p class="empty">Scored answers show up here, one card per question.</p>'; return; }
   $('log').innerHTML = qs.slice().reverse().map(s => {
-    const r = s.result, n = Math.round(r.total * 100);
-    const top = r.cues.filter(c => c.s > 0.15).sort((a, b) => b.s - a.s).slice(0, 4);
-    const dur = ((s.t1 - s.t0) / 1000).toFixed(0);
+    const r = s.r, n = r ? Math.round(r.p * 100) : null;
+    const top = (r?.parts || []).filter(c => s.how === 'model' ? Math.abs(c.z) > 0.3 : c.s > 0.15).slice(0, 4);
+    const kindNote = s.kind === 'test' ? '' : ` · marked as known ${s.kind}`;
     return `<article class="card">
-      <div class="small">${s.label} · ${dur} s${s.latency != null ? ' · answered after ' + s.latency.toFixed(1) + ' s' : ''}</div>
+      <div class="small">${s.label} · ${((s.t1 - s.t0) / 1000).toFixed(0)} s${s.latency != null ? ' · answered after ' + s.latency.toFixed(1) + ' s' : ''}${kindNote}</div>
       ${s.text ? `<div class="q">${esc(s.text)}</div>` : ''}
-      <div class="n"><strong style="${n >= 55 ? 'color:var(--red)' : ''}">${n}</strong><span>${verdict(r.total)}</span></div>
-      ${['voice', 'face', 'hands'].map(k => `<div class="bar"><span>${k[0].toUpperCase() + k.slice(1)}</span><i><b style="width:${((r.ch[k] ?? 0) * 100).toFixed(0)}%;background:${CH[k]}"></b></i><span>${r.ch[k] == null ? '–' : Math.round(r.ch[k] * 100)}</span></div>`).join('')}
-      ${top.length ? `<ul>${top.map(c => `<li>${c.name}: ${c.unit(c.v)}, ${Math.abs(c.z).toFixed(1)} sd ${c.z >= 0 ? 'above' : 'below'} ${c.k === 'latency' ? 'the usual delay' : 'baseline'}</li>`).join('')}</ul>` : '<div class="small">No cue moved far from the baseline.</div>'}
-      ${s.quality.length ? `<div class="warn">${s.quality.join(' ')}</div>` : ''}
+      ${r ? `<div class="n"><strong style="${r.p > 0.65 ? 'color:var(--red)' : ''}">${n}${s.how === 'model' ? '%' : ''}</strong><span>${verdict(r.p, s.how)}</span></div>
+      <div class="small">${s.how === 'model' ? 'Match with your lie pattern' : 'Difference from your known truths (no known lies yet)'}</div>` : '<div class="small">Needs at least 3 known truths before it can be scored.</div>'}
+      ${top.length ? `<ul>${top.map(c => `<li>${c.name}: ${c.unit(c.x)}${s.how === 'model' ? (c.z > 0 ? ', like your lies' : ', like your truths') : `, ${Math.abs(c.z).toFixed(1)} sd ${c.z >= 0 ? 'above' : 'below'} your truths`}</li>`).join('')}</ul>` : ''}
+      ${s.quality?.length ? `<div class="warn">${s.quality.join(' ')}</div>` : ''}
     </article>`;
   }).join('');
 }
+function renderAll() { renderModelNote(); renderSig(); renderLog(); if (!S.model && !S.items.length) setLive(null); }
 
-// ---- Polygraph chart -------------------------------------------------------
+let flashTimer = 0;
+function pushFeed(e) {
+  const names = { micro: `Micro-expression: ${e.name} (${Math.round(e.dur)} ms)`, touch: `Touches ${e.name === 'mouth' ? 'mouth' : e.name}`, shrug: 'Shoulder shrug', shift: 'Posture shift' };
+  if (!names[e.type]) return;
+  const ts = ((e.t / 1000) | 0), mm = (ts / 60) | 0, ss = String(ts % 60).padStart(2, '0');
+  const feed = $('feed'); if (!S.feedN++) feed.innerHTML = '';
+  feed.insertAdjacentHTML('afterbegin', `<li><span>${mm}:${ss}</span>${esc(names[e.type])}</li>`);
+  while (feed.children.length > 40) feed.lastChild.remove();
+  if (e.type === 'micro') { $('flash').textContent = `${e.name} · ${Math.round(e.dur)} ms`; $('flash').hidden = false; clearTimeout(flashTimer); flashTimer = setTimeout(() => $('flash').hidden = true, 1500); }
+}
+function renderFacePanel() {
+  const f = S.lastFrame;
+  if (!f?.face) return;
+  AUS.forEach(([k], i) => { const v = f.au[i]; $('au-' + k).style.width = (v * 100).toFixed(0) + '%'; $('av-' + k).textContent = Math.round(v * 100); });
+  for (const [n] of EMOTIONS) { const v = clamp(f.emo[n] * 2.5); $('em-' + n).style.width = (v * 100).toFixed(0) + '%'; $('ev-' + n).textContent = Math.round(v * 100); }
+  if (f.yaw != null) $('headpose').textContent = `turn ${f.yaw.toFixed(0)}°, nod ${f.pitch.toFixed(0)}°, tilt ${f.roll.toFixed(0)}°`;
+}
+
+// ---- Overlay -----------------------------------------------------------------------
+const FACE_SETS = ['FACE_LANDMARKS_FACE_OVAL', 'FACE_LANDMARKS_LIPS', 'FACE_LANDMARKS_LEFT_EYE', 'FACE_LANDMARKS_RIGHT_EYE', 'FACE_LANDMARKS_LEFT_EYEBROW', 'FACE_LANDMARKS_RIGHT_EYEBROW', 'FACE_LANDMARKS_LEFT_IRIS', 'FACE_LANDMARKS_RIGHT_IRIS'];
+const UPPER = PoseLandmarker.POSE_CONNECTIONS.filter(c => c.start >= 11 && c.end >= 11 && c.start <= 24 && c.end <= 24 && !(c.start >= 17 && c.start <= 22) && !(c.end >= 17 && c.end <= 22));
+function draw(fr, hr, pr, boxes) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+  octx.clearRect(0, 0, w, h);
+  const mesh = $('mesh').value; if (mesh === 'off') return;
+  const lw = Math.max(1.5, w / 520);
+  const pl = pr?.landmarks?.[0];
+  if (pl) drawer.drawConnectors(pl, UPPER, { color: 'rgba(224,168,58,.9)', lineWidth: lw * 2 });
+  for (const lm of fr.faceLandmarks || []) {
+    if (mesh === 'full') drawer.drawConnectors(lm, FaceLandmarker.FACE_LANDMARKS_TESSELATION, { color: 'rgba(240,107,196,.35)', lineWidth: 1 });
+    for (const set of FACE_SETS) drawer.drawConnectors(lm, FaceLandmarker[set], { color: '#f06bc4', lineWidth: lw });
+  }
+  for (const lm of hr.landmarks || []) {
+    drawer.drawConnectors(lm, HandLandmarker.HAND_CONNECTIONS, { color: '#ffffff', lineWidth: lw * 1.6 });
+    drawer.drawLandmarks(lm, { color: '#1f5fbf', fillColor: '#ffffff', radius: lw * 1.4, lineWidth: lw * 0.6 });
+  }
+  if (S.sense.touch && boxes.box) {
+    const b = S.sense.touch === 'mouth' ? boxes.mouthBox : boxes.box;
+    octx.strokeStyle = '#ff5b4a'; octx.lineWidth = lw * 2; octx.setLineDash([lw * 4, lw * 3]);
+    octx.strokeRect(b.x0 * w, b.y0 * h, (b.x1 - b.x0) * w, (b.y1 - b.y0) * h); octx.setLineDash([]);
+  }
+}
+
+// ---- Chart ---------------------------------------------------------------------------
 let colors = {};
 function readColors() {
   const probe = document.createElement('span'); document.body.appendChild(probe);
-  for (const n of ['--ink', '--mute', '--grid', '--grid2', '--red', '--voice', '--face', '--hands', '--bg']) { probe.style.color = `var(${n})`; colors[n] = getComputedStyle(probe).color; }
+  for (const n of ['--ink', '--mute', '--grid', '--red', '--voice', '--face', '--hands', '--body']) { probe.style.color = `var(${n})`; colors[n] = getComputedStyle(probe).color; }
   probe.remove();
 }
 readColors();
 new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
-
-const LANES = [
-  { name: 'Voice pitch', col: '--voice' }, { name: 'Loudness', col: '--voice' },
-  { name: 'Eyes and blinks', col: '--face' }, { name: 'Face tension', col: '--face' },
-  { name: 'Hands', col: '--hands' }, { name: 'Stress index', col: '--red' },
-];
+const LANES = ['Voice pitch', 'Loudness', 'Eyes: gaze and blinks', 'Face: tension and leaked emotion', 'Hands', 'Body', 'Lie-pattern match'];
 function drawChart(now) {
   const dpr = devicePixelRatio || 1, W = chart.clientWidth, H = chart.clientHeight;
   if (chart.width !== Math.round(W * dpr) || chart.height !== Math.round(H * dpr)) { chart.width = Math.round(W * dpr); chart.height = Math.round(H * dpr); }
   const c = cctx; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
   const lh = H / LANES.length, a = now - CHART_MS, X = t => W - (now - t) / CHART_MS * W;
-  // paper grid, one line per second
   c.strokeStyle = colors['--grid']; c.lineWidth = 1;
   const off = (now % 1000) / 1000 * (W / 30);
   for (let x = W - off; x > 0; x -= W / 30) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); }
-  // segments
   const segs = S.segs.concat(S.cur ? [{ ...S.cur, t1: now }] : []);
+  c.font = '600 13px "IBM Plex Sans",sans-serif';
   for (const s of segs) {
     if (s.t1 < a) continue;
     const x0 = Math.max(0, X(s.t0)), x1 = X(s.t1);
-    c.fillStyle = s.kind === 'base' ? 'rgba(128,128,128,.16)' : 'rgba(217,43,28,.12)';
+    c.fillStyle = s.kind === 'truth' ? 'rgba(128,128,128,.18)' : s.kind === 'lie' ? 'rgba(217,43,28,.15)' : 'rgba(31,95,191,.14)';
     c.fillRect(x0, 0, x1 - x0, H);
-    c.fillStyle = colors['--ink']; c.font = '600 13px "IBM Plex Sans",sans-serif'; c.fillText(s.label, Math.max(x0 + 4, 100), 5 * lh + 15);
+    c.fillStyle = colors['--ink']; c.fillText(s.label, Math.max(x0 + 4, 4), 6 * lh + 30);
   }
   c.font = '13px "IBM Plex Sans",sans-serif';
   LANES.forEach((L, i) => {
     c.strokeStyle = colors['--grid']; c.beginPath(); c.moveTo(0, (i + 1) * lh); c.lineTo(W, (i + 1) * lh); c.stroke();
-    c.fillStyle = colors['--mute']; c.fillText(L.name, 6, i * lh + 15);
+    c.fillStyle = colors['--mute']; c.fillText(L, 6, i * lh + 15);
   });
   const lane = (i, pts, col, lw = 1.6) => {
     const top = i * lh + 18, h = lh - 22;
-    c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); let pen = false, lastT = 0;
+    c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); let pen = false, lt = 0;
     for (const [t, v] of pts) {
-      if (v == null || t - lastT > 400) pen = false;
-      const x = X(t), y = top + h - clamp(v) * h;
-      if (v != null) { pen ? c.lineTo(x, y) : c.moveTo(x, y); pen = true; lastT = t; }
+      if (v == null || t - lt > 400) pen = false;
+      if (v != null) { const x = X(t), y = top + h - clamp(v) * h; pen ? c.lineTo(x, y) : c.moveTo(x, y); pen = true; lt = t; }
     }
     c.stroke();
   };
   const A = slice(S.audio, a, now), F = slice(S.frames, a, now), E = slice(S.events, a, now);
   lane(0, A.map(x => [x.t, x.pitch ? (x.pitch - 70) / 280 : null]), colors['--voice']);
-  lane(1, A.map(x => [x.t, Math.sqrt(x.rms) * 2.2]), colors['--voice'], 1);
+  lane(1, A.map(x => [x.t, (x.db + 60) / 50]), colors['--voice'], 1);
   lane(2, F.map(f => [f.t, f.gaze != null ? f.gaze * 1.4 : null]), colors['--face']);
-  lane(3, F.map(f => [f.t, f.face ? (f.lip + f.brow + f.asym) * 1.6 : null]), colors['--face']);
+  lane(3, F.map(f => [f.t, f.face ? (f.lipPress + f.browLower + f.chin) * 1.5 : null]), colors['--face'], 1);
+  lane(3, F.map(f => [f.t, f.face ? f.negLeak * 3 : null]), colors['--red'], 1.4);
   lane(4, F.map(f => [f.t, f.fidget / 2.5]), colors['--hands']);
-  lane(5, S.trace.filter(p => p.t >= a).map(p => [p.t, p.total]), colors['--red'], 2.6);
+  lane(5, F.map(f => [f.t, f.body ? (f.bodyMove ?? 0) / 1.5 : null]), colors['--body']);
+  lane(6, S.trace.filter(p => p.t >= a).map(p => [p.t, p.p]), colors['--red'], 2.6);
   for (const e of E) {
     const x = X(e.t);
-    if (e.type === 'blink') { c.fillStyle = colors['--face']; c.fillRect(x - 1, 3 * lh - 10, 2, 8); }
-    if (e.type === 'micro') { c.fillStyle = colors['--face']; c.beginPath(); c.arc(x, 3 * lh + 22, 4, 0, 7); c.fill(); c.fillText(e.name, x + 6, 3 * lh + 27); }
-    if (e.type === 'touch') { c.fillStyle = colors['--hands']; c.fillText('touches face', x + 4, 4 * lh + 30); c.fillRect(x - 1, 4 * lh + 18, 2, lh - 22); }
+    if (e.type === 'blink') { c.fillStyle = colors['--face']; c.fillRect(x - 1, 3 * lh - 9, 2, 7); }
+    else if (e.type === 'micro') { c.fillStyle = colors['--red']; c.beginPath(); c.arc(x, 3 * lh + 24, 4, 0, 7); c.fill(); c.fillText(e.name, x + 6, 3 * lh + 29); }
+    else if (e.type === 'touch') { c.fillStyle = colors['--hands']; c.fillRect(x - 1, 4 * lh + 18, 2, lh - 22); c.fillText(e.name, x + 4, 4 * lh + 30); }
+    else if (e.type === 'shrug' || e.type === 'shift') { c.fillStyle = colors['--body']; c.fillRect(x - 1, 5 * lh + 18, 2, lh - 22); c.fillText(e.type, x + 4, 5 * lh + 30); }
+    else if (e.type === 'syl') { c.fillStyle = colors['--voice']; c.fillRect(x - 0.5, 2 * lh - 6, 1, 4); }
   }
 }
 
-// ---- Main loop -------------------------------------------------------------
+// ---- Main loop -----------------------------------------------------------------------
+function autoNeutral() {
+  const sn = S.sense; if (sn.neutral && sn.neutralSw) return;
+  const F = S.frames.slice(-60);
+  if (F.length < 60) return;
+  const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+  const y = F.filter(f => f.yaw != null); if (!sn.neutral && y.length > 40) sn.neutral = { yaw: med(y.map(f => f.yaw)), pitch: med(y.map(f => f.pitch)) };
+  const w = F.filter(f => f.sw).map(f => f.sw); if (!sn.neutralSw && w.length > 40) sn.neutralSw = med(w);
+}
 function tick() {
   requestAnimationFrame(tick);
   if (!mode || !face) { drawChart(lastT); return; }
   const running = mode === 'live' ? video.readyState >= 2 : (!video.paused && !video.ended && video.readyState >= 2);
   const t = clock(), now = performance.now();
-  if (t < lastT - 200) { const m = mode; begin(m); status('The video jumped back, so the analysis was cleared. Record a new baseline.'); }
+  if (t < lastT - 200) { begin(mode); status('The video jumped back, so the analysis was cleared.'); return; }
   if (running) {
-    if (now - lastVis >= 45 && t > lastT) { lastVis = now; analyse(t, now); }
-    sampleAudio(t);
+    analyser.getFloatTimeDomainData(tbuf); analyser.getFloatFrequencyData(fbuf);
+    const evs = [];
+    S.audio.push(senseAudio(S.sense, t, tbuf, fbuf, audioCtx.sampleRate, evs));
+    if (now - lastVis >= 45 && t > lastT) {
+      lastVis = now; visN++;
+      const fr = face.detectForVideo(video, now), hr = hands.detectForVideo(video, now);
+      if (visN % 2 === 0) lastPose = body.detectForVideo(video, now);
+      const { F, box, mouthBox } = senseFrame(S.sense, t, fr, hr, visN % 2 === 0 ? lastPose : null, evs);
+      S.frames.push(F); S.lastFrame = F;
+      draw(fr, hr, lastPose, { box, mouthBox });
+      autoNeutral();
+    }
+    evs.sort((x, y) => x.t - y.t);
+    for (const e of evs) { S.events.push(e); pushFeed(e); }
     lastT = t;
-    if (S.cur?.kind === 'base') {
-      const left = Math.ceil((BASE_MS - (t - S.cur.t0)) / 1000);
-      status(`Recording baseline: ${left} s left. Answer easy, true questions in a normal voice.`);
-      if (t - S.cur.t0 >= BASE_MS) finishBaseline();
-    }
-    if (S.base && now - lastLive > 250) {
+    checkWaiter(t);
+    processPending(t);
+    if (now - lastLive > 300) {
       lastLive = now;
-      const r = score(feats(t - LIVE_MS, t), null);
-      S.trace.push({ t, total: r.total }); setScore(r);
+      const f = feats(S, t - LIVE_MS, t);
+      const truths = S.items.filter(i => i.kind === 'truth').map(i => i.f);
+      let r = null, how = null;
+      if (S.model?.used.length) { r = predict(S.model, f); how = 'model'; }
+      else if (truths.length >= 3) { r = deviation(truths, f); how = 'dev'; }
+      if (r) { S.trace.push({ t, p: r.p }); setLive(r, how); }
+      setCueList(f, r);
     }
-    if (S.frames.length > 40000) { S.frames.splice(0, 10000); }
-    if (S.audio.length > 120000) { S.audio.splice(0, 30000); }
+    if (now - lastPanel > 120) { lastPanel = now; renderFacePanel(); }
+    if (S.frames.length > 60000) S.frames.splice(0, 15000);
+    if (S.audio.length > 200000) S.audio.splice(0, 50000);
+    if (S.events.length > 40000) S.events.splice(0, 10000);
   }
   drawChart(lastT);
 }
