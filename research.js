@@ -9,6 +9,7 @@ export const SOURCES = [
   { id: 'porter', short: 'Porter & ten Brinke 2008', title: 'Reading between the lies: facial leakage in deceptive expressions', url: 'https://www.researchgate.net/publication/5386100_Reading_Between_the_Lies' },
   { id: 'fear', short: 'Fear-expression study 2021', title: 'Catching a liar through facial expression of fear (preprint)', url: 'https://www.biorxiv.org/content/10.1101/2021.02.24.432646.full.pdf' },
   { id: 'auto', short: 'Automated facial cues 2024', title: 'Exploring facial cues: automated deception detection using AI', url: 'https://link.springer.com/article/10.1007/s00521-024-09811-x' },
+  { id: 'rlt', short: 'Pérez-Rosas et al. 2015', title: 'Deception detection using real-life trial data (121 courtroom videos, hand-coded gestures; analysed here)', url: 'https://doi.org/10.1145/2818346.2820758' },
   { id: 'vrij', short: 'Vrij 2012', title: 'Eliciting cues to deception and truth: what matters are the questions asked', url: 'https://www.sciencedirect.com/science/article/abs/pii/S2211368112000320' },
 ];
 
@@ -44,15 +45,15 @@ export const CUES = [
     unit: v => v.toFixed(1) + ' s', how: 'Seconds of actual speech in the answer.', res: 'Liars tend to give shorter, less detailed accounts, but with yes/no questions this mostly measures hesitation and add-ons.' },
 
   // ---------- Eyes
-  { k: 'blink', ch: 'face', name: 'Blinking during the answer', floor: 5, two: 1, live: 1, ev: 'some', src: ['leal', 'porter'],
+  { k: 'blink', rlt: 1, rl: 'Courtroom clips: repeated eye closing in 21% of lies vs 58% of truths, the biggest difference in that data.', ch: 'face', name: 'Blinking during the answer', floor: 5, two: 1, live: 1, ev: 'some', src: ['leal', 'porter'],
     unit: v => v.toFixed(0) + '/min', how: 'Blinks per minute from the eyelid blendshapes (FACS AU45).', res: 'Liars blinked less while lying (thinking hard suppresses blinks), then more right after. Masked emotions also raised blinking.' },
   { k: 'blinkAfter', ch: 'face', name: 'Blinking just after', floor: 6, ev: 'some', src: ['leal'],
     unit: v => v.toFixed(0) + '/min', how: 'Blinks per minute in the 2.5 seconds after the answer ends.', res: 'The rebound of blinks after a lie was the clearest difference between liars and truth tellers in Leal & Vrij.' },
   { k: 'blinkDur', ch: 'face', name: 'Blink length', floor: 40, two: 1, ev: 'mixed', src: ['leal'],
     unit: v => v.toFixed(0) + ' ms', how: 'How long the eyes stay shut per blink. Long closures are sometimes called eye blocking.', res: 'Not tested well as a lie cue.' },
-  { k: 'gaze', ch: 'face', name: 'Looking away', floor: 0.08, live: 1, ev: 'none', src: ['depaulo'],
+  { k: 'gaze', rl: 'Courtroom clips: liars looked at the questioner slightly more (67% vs 58%), not a real difference.', ch: 'face', name: 'Looking away', floor: 0.08, live: 1, ev: 'none', src: ['depaulo'],
     unit: v => (v * 100).toFixed(0) + '%', how: 'Share of time the eyes point well off-centre.', res: 'The best-known "tell", yet eye contact barely differs between liars and truth tellers.' },
-  { k: 'saccades', ch: 'face', name: 'Eye darting', floor: 8, two: 1, live: 1, ev: 'mixed', src: ['depaulo'],
+  { k: 'saccades', rlt: 1, rl: 'Courtroom clips: other eye movements in 62% of lies vs 28% of truths.', ch: 'face', name: 'Eye darting', floor: 8, two: 1, live: 1, ev: 'mixed', src: ['depaulo'],
     unit: v => v.toFixed(0) + '/min', how: 'Quick jumps in gaze direction.', res: 'Often claimed; little direct evidence.' },
   { k: 'widen', ch: 'face', name: 'Eyes widened (AU5)', floor: 0.03, live: 1, ev: 'mixed', src: ['fear'],
     unit: v => (v * 100).toFixed(0), how: 'Upper eyelid raised.', res: 'Part of the fear expression, which one study found more in high-stakes liars.' },
@@ -60,17 +61,17 @@ export const CUES = [
     unit: v => (v * 100).toFixed(0), how: 'Lower eyelid pulled up and tense.', res: 'Seen in fear and anger expressions.' },
 
   // ---------- Brows and mouth (FACS action units)
-  { k: 'browRaise', ch: 'face', name: 'Brows raised (AU1+2)', floor: 0.03, live: 1, ev: 'some', src: ['fear', 'auto'],
+  { k: 'browRaise', rlt: 1, rl: 'Courtroom clips: raised brows in 39% of lies vs 62% of truths.', ch: 'face', name: 'Brows raised (AU1+2)', floor: 0.03, live: 1, ev: 'some', src: ['fear', 'auto'],
     unit: v => (v * 100).toFixed(0), how: 'Inner and outer brow raise.', res: 'AU1 and AU2 were among the units that separated liars from truth tellers in a high-stakes study.' },
-  { k: 'browLower', ch: 'face', name: 'Brows lowered (AU4)', floor: 0.03, live: 1, ev: 'some', src: ['fear'],
+  { k: 'browLower', rlt: 1, rl: 'Courtroom clips: frowning brows in 30% of lies vs 12% of truths.', ch: 'face', name: 'Brows lowered (AU4)', floor: 0.03, live: 1, ev: 'some', src: ['fear'],
     unit: v => (v * 100).toFixed(0), how: 'Brows pulled down and together.', res: 'AU4 is part of the fear, anger and sadness patterns and showed up in that same study.' },
   { k: 'lipPress', ch: 'face', name: 'Lips pressed (AU24/28)', floor: 0.03, live: 1, ev: 'some', src: ['depaulo'],
     unit: v => (v * 100).toFixed(0), how: 'Lips pressed together or sucked in.', res: 'Liars pressed their lips more than truth tellers in the 2003 review; one of the few facial cues it supported.' },
   { k: 'chin', ch: 'face', name: 'Chin raised (AU17)', floor: 0.03, live: 1, ev: 'some', src: ['depaulo'],
     unit: v => (v * 100).toFixed(0), how: 'Chin boss pushed up, lower lip raised.', res: 'Reported as more frequent when lying in the 2003 review.' },
-  { k: 'frown', ch: 'face', name: 'Lip corners down (AU15)', floor: 0.03, live: 1, ev: 'some', src: ['fear', 'auto'],
+  { k: 'frown', rlt: 1, rl: 'Courtroom clips: lip corners down in 54% of lies vs 87% of truths.', ch: 'face', name: 'Lip corners down (AU15)', floor: 0.03, live: 1, ev: 'some', src: ['fear', 'auto'],
     unit: v => (v * 100).toFixed(0), how: 'Lip corners pulled down.', res: 'AU15 is repeatedly listed among units that differ between truth and deception.' },
-  { k: 'smile', ch: 'face', name: 'Smiling (AU12)', floor: 0.04, two: 1, live: 1, ev: 'mixed', src: ['fear', 'porter'],
+  { k: 'smile', rlt: 1, rl: 'Courtroom clips: lip corners up in 34% of lies vs 12% of truths.', ch: 'face', name: 'Smiling (AU12)', floor: 0.04, two: 1, live: 1, ev: 'mixed', src: ['fear', 'porter'],
     unit: v => (v * 100).toFixed(0), how: 'Lip corners pulled up.', res: 'Smiles mask other feelings. Happiness is the easiest emotion to fake.' },
   { k: 'fakeSmile', ch: 'face', name: 'Smile without the eyes', floor: 0.06, live: 1, ev: 'mixed', src: ['porter', 'auto'],
     unit: v => (v * 100).toFixed(0) + '%', how: 'Share of smiling time with no cheek raise (AU12 without AU6), the "social" or non-Duchenne smile.', res: 'Used to spot posed smiles. Its link to lying is not established.' },
@@ -84,11 +85,11 @@ export const CUES = [
     unit: v => (v * 100).toFixed(0), how: 'Strongest of fear, sadness, anger, disgust or contempt showing on the face, above the person\'s resting face.', res: 'Negative emotions were harder to fake or hide than happiness; fear signs showed in high-stakes liars.' },
   { k: 'head', ch: 'face', name: 'Head movement', floor: 4, two: 1, live: 1, ev: 'mixed', src: ['depaulo'],
     unit: v => v.toFixed(0) + '°/s', how: 'Turning, nodding and tilting speed from the 3D head pose.', res: 'No reliable direction across studies.' },
-  { k: 'headAway', ch: 'face', name: 'Head turned away', floor: 2, live: 1, ev: 'none', src: ['depaulo'],
+  { k: 'headAway', rl: 'Courtroom clips: side turns of the head 2% vs 10%, not a clear difference.', ch: 'face', name: 'Head turned away', floor: 2, live: 1, ev: 'none', src: ['depaulo'],
     unit: v => v.toFixed(0) + '°', how: 'Average angle away from the resting head position.', res: 'Like gaze aversion, believed more than supported.' },
 
   // ---------- Hands
-  { k: 'gesture', ch: 'hands', name: 'Talking with the hands', floor: 0.06, two: 1, live: 1, ev: 'some', src: ['depaulo', 'vrij'],
+  { k: 'gesture', rlt: 1, rl: 'Courtroom clips: complex hand movements in 48% of lies vs 17% of truths, the opposite of lab findings.', ch: 'hands', name: 'Talking with the hands', floor: 0.06, two: 1, live: 1, ev: 'some', src: ['depaulo', 'vrij'],
     unit: v => (v * 100).toFixed(0) + '%', how: 'Share of speaking time with the hands moving, away from the face (illustrators).', res: 'Liars tend to gesture slightly less, likely from thinking harder and controlling themselves.' },
   { k: 'fidget', ch: 'hands', name: 'Fidgeting', floor: 0.08, live: 1, ev: 'none', src: ['depaulo'],
     unit: v => v.toFixed(2), how: 'Average hand speed, in hand-lengths per second.', res: 'A favourite folk cue that reviews do not support.' },
@@ -124,4 +125,14 @@ export const QUESTIONS = [
   ['Do cats bark?', 'No'], ['Is two plus two equal to five?', 'No'], ['Can people breathe underwater without equipment?', 'No'],
   ['Is fire cold?', 'No'], ['Is a triangle round?', 'No'], ['Do humans have three eyes?', 'No'],
   ['Is the moon made of cheese?', 'No'], ['Can a car fly by flapping its doors?', 'No'], ['Is a minute longer than an hour?', 'No'],
+];
+
+// Hand-coded behaviour in the Real-life Trial dataset: 61 deceptive and 60 truthful courtroom clips.
+// Share of clips showing each behaviour, and a two-sided Fisher exact p-value. Computed for this app.
+export const COURT = [
+  ['Repeated eye closing', 21, 58, 0.0001], ['Lip corners down', 54, 87, 0.0002], ['Other eye movements', 62, 28, 0.0003],
+  ['Complex hand movements', 48, 17, 0.0004], ['Hands moving upward', 5, 27, 0.001], ['Lip corners up', 34, 12, 0.005],
+  ['Brows raised', 39, 62, 0.018], ['Brows frowning', 30, 12, 0.024], ['Both hands moving', 44, 25, 0.035],
+  ['Head tilted sideways', 3, 13, 0.054], ['Head turned sideways', 2, 10, 0.061], ['Mouth open', 69, 83, 0.088],
+  ['Looking at the questioner', 67, 58, 0.35], ['Smiling', 10, 15, 0.42], ['Looking down', 15, 18, 0.63], ['Looking sideways', 15, 18, 0.63], ['Scowling', 20, 23, 0.66],
 ];

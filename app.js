@@ -1,7 +1,7 @@
 import { FaceLandmarker, HandLandmarker, PoseLandmarker, FilesetResolver, DrawingUtils } from './lib/vision_bundle.mjs';
-import { CUES, SOURCES, CHANNELS, QUESTIONS } from './research.js';
+import { CUES, SOURCES, CHANNELS, QUESTIONS, COURT } from './research.js';
 import { AUS, EMOTIONS, makeSense, senseFrame, senseAudio } from './sense.js';
-import { feats, latency, train, predict, crossCheck, deviation, chanceOf, slice, mean, clamp } from './model.js';
+import { feats, latency, train, predict, crossCheck, deviation, chanceOf, slice, mean, sd, clamp, effect, evidenceWeight } from './model.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
@@ -12,7 +12,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const srcNum = id => SOURCES.findIndex(s => s.id === id) + 1;
 
 // ---- Static content ---------------------------------------------------------
-$('cuetable').innerHTML = CUES.map(c => `<tr><td><b>${c.name}</b></td><td>${CHANNELS[c.ch]}</td><td>${c.how}</td><td>${c.res} <span class="small">[${c.src.map(srcNum).join(', ')}]</span></td><td><span class="ev ${c.ev}">${c.ev === 'none' ? 'little' : c.ev}</span></td></tr>`).join('');
+$('cuetable').innerHTML = CUES.map(c => `<tr><td><b>${c.name}</b></td><td>${CHANNELS[c.ch]}</td><td>${c.how}</td><td>${c.res}${c.rl ? ' ' + c.rl : ''} <span class="small">[${c.src.concat(c.rl ? ['rlt'] : []).map(srcNum).join(', ')}]</span></td><td><span class="ev ${c.ev}">${c.ev === 'none' ? 'little' : c.ev}</span></td></tr>`).join('');
 $('sources').innerHTML = SOURCES.map(s => `<li><a href="${s.url}">${s.short}</a>: ${s.title}</li>`).join('');
 $('cues').innerHTML = CUES.map(c => `<div class="cue" id="c-${c.k}"><span class="d" style="background:${CH_COL[c.ch]}"></span><span>${c.name}</span><em>–</em></div>`).join('');
 $('aus').innerHTML = AUS.map(([k, n]) => `<div class="au" title="${n}"><span>${k}</span><i><b id="au-${k}"></b></i><span id="av-${k}">0</span></div>`).join('');
@@ -21,15 +21,19 @@ $('emos').innerHTML = EMOTIONS.map(([n]) => `<div class="bar"><span>${n}</span><
 
 // ---- State --------------------------------------------------------------------
 let face, hands, body, drawer, fileset;
+let lastHead = 0, lastMedia = 0;
 let mode = null, t0 = 0, lastT = 0, lastVis = 0, lastLive = 0, lastPanel = 0, visN = 0, lastPose = null;
 let audioCtx, analyser, mediaSrc, micSrc, micStream, tbuf, fbuf;
 let S;
 function fresh() {
   S = { frames: [], audio: [], events: [], segs: [], trace: [], items: [], model: null, cv: null, cur: null, pending: [],
         sense: makeSense(), waiter: null, calib: null, lastBox: null, lastFrame: null, feedN: 0 };
+  S.items = loadPerson(person());
 }
 fresh();
-const clock = () => mode === 'file' ? video.currentTime * 1000 : performance.now() - t0;
+// analysis time: wall clock for the camera; for videos, time spent playing (keeps rising when you seek back)
+let playClock = 0, lastTickNow = 0, isRunning = false;
+const clock = () => mode === 'live' ? performance.now() - t0 : playClock;
 const status = s => { $('status').textContent = s; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -70,19 +74,28 @@ function ensureAudio() {
   }
   audioCtx.resume();
 }
+function useVideoElementAudio() {
+  ensureAudio(); stopMic(); stopCapture();
+  if (!mediaSrc) { mediaSrc = audioCtx.createMediaElementSource(video); mediaSrc.connect(audioCtx.destination); }
+  mediaSrc.connect(analyser);
+  video.srcObject = null;
+}
 function stopMic() {
   if (micSrc) { micSrc.disconnect(); micSrc = null; }
   if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
 }
 function begin(m) {
   stopCalibration();
-  mode = m; fresh(); t0 = performance.now(); lastT = 0;
+  mode = m; fresh(); t0 = performance.now(); lastT = 0; playClock = 0;
   $('stage').classList.toggle('mirror', m === 'live');
+  $('ytbox').hidden = m !== 'yt'; $('stage').classList.remove('nocap'); video.style.opacity = m === 'yt' ? 0 : 1;
+  if (m !== 'yt') stopCapture();
+  clipUI();
   for (const id of ['ask', 'reset', 'save']) $(id).disabled = false;
   $('calib').disabled = m !== 'live';
-  $('calnote').textContent = m === 'live' ? '' : 'Calibration needs the live camera. For a video, mark known truths and lies in step 2.';
-  setAskIdle(); renderAll();
-  status(m === 'live' ? 'Step 2: run the calibration.' : 'Play the video. Mark at least 3 known truths (and ideally 3 known lies) with step 2, then unknown answers.');
+  $('calnote').textContent = m === 'live' ? '' : 'Calibration needs the live camera. For a video, pick known-truth parts in step 3.';
+  setAskIdle(); retrain(); renderAll(); renderData();
+  status(m === 'live' ? 'Step 2: run the calibration.' : 'Pick the parts to check in step 3: at least 15 seconds of known truth, then the parts to check for lies.');
 }
 
 $('cam').addEventListener('click', async () => {
@@ -92,9 +105,9 @@ $('cam').addEventListener('click', async () => {
     const st = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    stopMic(); if (mediaSrc) mediaSrc.disconnect(analyser);
+    stopMic(); stopCapture(); if (mediaSrc) try { mediaSrc.disconnect(analyser); } catch {}
     micStream = st; micSrc = audioCtx.createMediaStreamSource(st); micSrc.connect(analyser);
-    video.removeAttribute('src'); video.controls = false; video.muted = true;
+    video.removeAttribute('src'); video.removeAttribute('crossorigin'); video.controls = false; video.muted = true;
     video.srcObject = new MediaStream(st.getVideoTracks());
     await video.play();
     showMsg(null); begin('live');
@@ -107,11 +120,9 @@ $('cam').addEventListener('click', async () => {
 $('file').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
   if (!face) { status('The models are still loading. Try again in a moment.'); e.target.value = ''; return; }
-  ensureAudio(); stopMic();
-  if (!mediaSrc) { mediaSrc = audioCtx.createMediaElementSource(video); mediaSrc.connect(audioCtx.destination); }
-  mediaSrc.connect(analyser);
-  video.srcObject = null;
-  if (video.src) URL.revokeObjectURL(video.src);
+  useVideoElementAudio(); parts.length = 0;
+  if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
+  video.removeAttribute('crossorigin');
   video.src = URL.createObjectURL(f); video.muted = false; video.controls = true;
   showMsg(null); begin('file');
   try { await video.play(); } catch { status('Press play on the video.'); }
@@ -130,7 +141,7 @@ function startSeg(kind, text, label) {
 function endSeg() {
   const s = S.cur; if (!s) return null;
   s.t1 = clock(); S.cur = null; $('tag').hidden = true;
-  s.latency = latency(S, s.t0, s.t1);
+  s.latency = s.clip ? null : latency(S, s.t0, s.t1);
   S.segs.push(s); S.pending.push(s);
   return s;
 }
@@ -148,6 +159,8 @@ function checkWaiter(t) {
 $('ask').addEventListener('click', async () => {
   if (S.calib) return;
   if (S.cur) { finishManual(); return; }
+  if (S.clipRun) return;
+  if (mode === 'yt' && !(await connectCapture())) return;
   const kind = $('kind').value;
   const s = startSeg(kind, $('qtext').value.trim());
   $('ask').textContent = 'Finish answer'; $('ask').classList.replace('pri', 'rec');
@@ -169,7 +182,7 @@ function processPending(t) {
     s.f = feats(S, s.t0, s.t1, s);
     s.quality = quality(s.t0, s.t1);
     if (s.kind === 'test') scoreAnswer(s);
-    else if (!s.noSpeech) { S.items.push({ kind: s.kind, f: s.f, seg: s }); retrain(); }
+    else if (!s.noSpeech && !s.bad) { addItem({ kind: s.kind, f: s.f, src: s.cal ? 'calibration' : s.clip ? 'video' : 'manual', text: s.text || s.label, when: Date.now() }); retrain(); }
     renderAll();
   }
 }
@@ -181,15 +194,24 @@ function quality(a, b) {
 }
 function retrain() {
   const T = S.items.filter(i => i.kind === 'truth').length, L = S.items.filter(i => i.kind === 'lie').length;
-  if (T >= 3 && L >= 3) { S.model = train(S.items); S.cv = crossCheck(S.items); }
+  // cross-check only the latest 150 answers, to stay quick
+  if (T >= 3 && L >= 3) { S.model = train(S.items); S.cv = crossCheck(S.items.slice(-150)); }
   else { S.model = null; S.cv = null; }
   for (const s of S.segs) if (s.kind === 'test' && s.f) scoreAnswer(s);
 }
-function scoreAnswer(s) {
+function rate(f) {
   const truths = S.items.filter(i => i.kind === 'truth').map(i => i.f);
-  if (S.model?.used.length) { s.r = predict(S.model, s.f); s.how = 'model'; }
-  else if (truths.length >= 3) { s.r = deviation(truths, s.f); s.how = 'dev'; }
-  else { s.r = null; s.how = null; }
+  if (S.model?.used.length) return { r: predict(S.model, f), how: 'model' };
+  if (truths.length >= 3) return { r: deviation(truths, f), how: 'dev' };
+  return { r: null, how: null };
+}
+function scoreAnswer(s) {
+  ({ r: s.r, how: s.how } = rate(s.f));
+  s.chunks = null;
+  if (s.clip && s.r && s.t1 - s.t0 > 7000) {
+    s.chunks = [];
+    for (let a = s.t0; a + 3000 <= s.t1; a += 5000) s.chunks.push({ m: s.m0 + (a - s.t0) / 1000, p: rate(feats(S, a, Math.min(s.t1, a + 5000))).r?.p ?? 0 });
+  }
 }
 
 // ---- Guided calibration ------------------------------------------------------------
@@ -223,7 +245,6 @@ $('calib').addEventListener('click', async () => {
   if (S.calib || S.cur || mode !== 'live') return;
   const cal = S.calib = { stop: false };
   $('calib').disabled = true; $('stopcal').hidden = false; $('ask').disabled = true;
-  S.items = S.items.filter(i => !i.seg.cal); S.segs = S.segs.filter(s => !s.cal);
   try {
     prompt('Get ready', 'Look at the camera, sit still and stay quiet', 'Measuring your resting face and the room noise');
     const r0 = clock(); await sleep(6000); if (cal.stop) throw 0;
@@ -233,18 +254,29 @@ $('calib').addEventListener('click', async () => {
       S.sense.neutral = { yaw: med(F.map(f => f.yaw)), pitch: med(F.map(f => f.pitch)) };
       const sw = slice(S.frames, r0, clock()).filter(f => f.sw).map(f => f.sw); if (sw.length > 10) S.sense.neutralSw = med(sw);
     }
-    const plan = buildPlan();
+    const plan = buildPlan(); let redo = 0;
     for (let i = 0; i < plan.length; i++) {
       const p = plan[i], say = p.kind === 'lie' ? (p.ans === 'Yes' ? 'No' : 'Yes') : p.ans;
       const label = p.kind === 'lie' ? 'Lie on purpose' : 'Tell the truth';
-      prompt(`${label} · ${i + 1} of ${plan.length}`, p.q, `Say "${say}" ${p.kind === 'lie' ? 'and make it convincing' : ''}`);
+      prompt(`${label} · ${i + 1} of ${plan.length}`, p.q, `Say "${say}" ${p.kind === 'lie' ? 'and make it convincing' : ''}. Look at the screen.`);
       status(`Calibration question ${i + 1} of ${plan.length}.`);
       await speak(p.q); if (cal.stop) throw 0;
       const s = startSeg(p.kind, p.q + ` (said "${say}")`); s.cal = true;
       await waitForAnswerEnd(s); if (cal.stop) throw 0;
       const done = endSeg();
       if (!slice(S.audio, done.t0, done.t1).some(x => x.pitch)) done.noSpeech = true;
-      prompt(done.noSpeech ? 'No answer heard' : 'Got it', 'Next question coming…', '');
+      const fr2 = slice(S.frames, done.t0, done.t1), camShare = fr2.length ? fr2.filter(f => f.cam).length / fr2.length : 0;
+      const faceShare = fr2.length ? fr2.filter(f => f.face).length / fr2.length : 0;
+      done.bad = done.noSpeech || camShare > 0.25 || faceShare < 0.6;
+      let why = done.noSpeech ? 'No answer heard' : camShare > 0.25 ? 'The camera moved' : faceShare < 0.6 ? 'Your face was out of view' : '';
+      if (done.bad && redo < 4) {
+        redo++;
+        const used = new Set(plan.map(x => x.q)), spare = QUESTIONS.filter(q => !used.has(q[0]));
+        const q = spare[(Math.random() * spare.length) | 0];
+        plan.push({ q: q[0], ans: q[1], kind: p.kind });
+        why += ', so that one is skipped and another question is added';
+      }
+      prompt(why || 'Got it', 'Next question coming…', done.bad ? 'Keep the computer still and look at the screen' : '');
       await sleep(AFTER_MS + 300); if (cal.stop) throw 0;
     }
     prompt('Calibration done', 'Building your truth and lie patterns', '');
@@ -280,6 +312,7 @@ const verdict = (p, how) => how === 'dev'
 
 function setLive(r, how) {
   $('scorelabel').textContent = how === 'dev' ? 'Difference from your known truths, last 4 seconds' : 'Lie-pattern match, last 4 seconds';
+  $('score').style.opacity = 1;
   $('score').textContent = r ? Math.round(r.p * 100) + (how === 'model' ? '%' : '') : '–';
   $('score').style.color = r && r.p > 0.65 ? 'var(--red)' : '';
   $('verdict').textContent = r ? verdict(r.p, how) : (mode ? 'Calibrate first' : 'Start a source');
@@ -304,16 +337,17 @@ function setCueList(f, r) {
 function renderModelNote() {
   const m = S.model, T = S.items.filter(i => i.kind === 'truth').length, L = S.items.filter(i => i.kind === 'lie').length;
   $('modelnote').textContent = m
-    ? `Model from ${T} truths and ${L} lies, using ${m.used.length} cues. Right on ${S.cv.right} of ${S.cv.n} known answers.`
+    ? (m.used.length ? `Model from ${T} truths and ${L} lies, using ${m.used.length} cues. Right on ${S.cv.right} of ${S.cv.n} known answers.` : `${T} truths and ${L} lies saved, but no cue tells them apart clearly yet.`)
     : T >= 3 ? `${T} known truths, ${L} known lies. Add ${Math.max(0, 3 - L)} more known lies for a truth/lie model.`
     : `${T} known truths, ${L} known lies so far. Calibrate, or mark known answers.`;
 }
 function renderSig() {
   const m = S.model;
   if (!m) { $('sig').innerHTML = '<p class="empty">After calibration, this shows how your lies differed from your truths, and how often the model could tell them apart.</p>'; return; }
+  if (!m.used.length) { $('sig').innerHTML = `<p>None of the ${m.cues.length} cues separated this person's ${m.nT} truths from their ${m.nL} lies clearly enough to rely on. Scores fall back to "how different from the truths". More known answers, steady light and a still camera help. The full table is under "Your data" below.</p>`; return; }
   const cv = S.cv, chance = chanceOf(cv.right, cv.n);
   const good = cv.n && cv.right / cv.n >= 0.75 && chance < 0.1;
-  const dots = S.items.map((it, i) => { const r = cv.res[i]; const col = !r ? 'var(--mute)' : r.ok ? 'var(--ink)' : 'var(--red)'; return `<i style="background:${col}" title="${esc(it.seg.text || it.seg.label)}">${it.kind === 'lie' ? 'L' : 'T'}</i>`; }).join('');
+  const dots = S.items.slice(-150).map((it, i) => { const r = cv.res[i]; const col = !r ? 'var(--mute)' : r.ok ? 'var(--ink)' : 'var(--red)'; return `<i style="background:${col}" title="${esc(it.text || '')}">${it.kind === 'lie' ? 'L' : 'T'}</i>`; }).join('');
   const rows = m.cues.slice().sort((a, b) => Math.abs(b.dShr) - Math.abs(a.dShr)).slice(0, 12).map(c => {
     const w = clamp(Math.abs(c.dShr) / 2.5) * 50, left = c.dShr >= 0 ? 50 : 50 - w;
     const dir = c.dShr >= 0 ? 'more when lying' : 'less when lying';
@@ -334,18 +368,19 @@ function renderSig() {
     </div></div>`;
 }
 function renderLog() {
-  const qs = S.segs.filter(s => s.kind === 'test' || (s.f && !s.cal)).filter(s => s.f);
+  const qs = S.segs.filter(s => s.f && (s.kind === 'test' || (!s.cal && !s.clip)));
   if (!qs.length) { $('log').innerHTML = '<p class="empty">Scored answers show up here, one card per question.</p>'; return; }
   $('log').innerHTML = qs.slice().reverse().map(s => {
     const r = s.r, n = r ? Math.round(r.p * 100) : null;
     const top = (r?.parts || []).filter(c => s.how === 'model' ? Math.abs(c.z) > 0.3 : c.s > 0.15).slice(0, 4);
     const kindNote = s.kind === 'test' ? '' : ` · marked as known ${s.kind}`;
     return `<article class="card">
-      <div class="small">${s.label} · ${((s.t1 - s.t0) / 1000).toFixed(0)} s${s.latency != null ? ' · answered after ' + s.latency.toFixed(1) + ' s' : ''}${kindNote}</div>
+      <div class="small">${s.label} · ${s.m0 != null ? fmt(s.m0) + '–' + fmt(s.m1) + ' in the video · ' : ''}${((s.t1 - s.t0) / 1000).toFixed(0)} s${s.latency != null ? ' · answered after ' + s.latency.toFixed(1) + ' s' : ''}${kindNote}</div>
       ${s.text ? `<div class="q">${esc(s.text)}</div>` : ''}
       ${r ? `<div class="n"><strong style="${r.p > 0.65 ? 'color:var(--red)' : ''}">${n}${s.how === 'model' ? '%' : ''}</strong><span>${verdict(r.p, s.how)}</span></div>
-      <div class="small">${s.how === 'model' ? 'Match with your lie pattern' : 'Difference from your known truths (no known lies yet)'}</div>` : '<div class="small">Needs at least 3 known truths before it can be scored.</div>'}
+      <div class="small">${s.how === 'model' ? 'Match with your lie pattern' : (S.items.some(i => i.kind === 'lie') ? 'Difference from your known truths (no cue told your truths and lies apart yet)' : 'Difference from your known truths (no known lies yet)')}</div>` : '<div class="small">Needs at least 3 known truths before it can be scored.</div>'}
       ${top.length ? `<ul>${top.map(c => `<li>${c.name}: ${c.unit(c.x)}${s.how === 'model' ? (c.z > 0 ? ', like your lies' : ', like your truths') : `, ${Math.abs(c.z).toFixed(1)} sd ${c.z >= 0 ? 'above' : 'below'} your truths`}</li>`).join('')}</ul>` : ''}
+      ${s.chunks?.length > 1 ? `<div class="small">Every 5 seconds</div><div class="strip">${s.chunks.map(c => `<i title="${fmt(c.m)}: ${Math.round(c.p * 100)}" style="height:${Math.max(4, c.p * 100)}%;${c.p > 0.65 ? 'background:var(--red)' : ''}"></i>`).join('')}</div><div class="small strip-l"><span>${fmt(s.m0)}</span><span>${fmt(s.m1)}</span></div>` : ''}
       ${s.quality?.length ? `<div class="warn">${s.quality.join(' ')}</div>` : ''}
     </article>`;
   }).join('');
@@ -377,7 +412,7 @@ function draw(fr, hr, pr, boxes) {
   const w = video.videoWidth, h = video.videoHeight;
   if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
   octx.clearRect(0, 0, w, h);
-  const mesh = $('mesh').value; if (mesh === 'off') return;
+  const mesh = $('mesh').value; if (mesh === 'off' || (mode === 'yt' && !capRestricted)) return;
   const lw = Math.max(1.5, w / 520);
   const pl = pr?.landmarks?.[0];
   if (pl) drawer.drawConnectors(pl, UPPER, { color: 'rgba(224,168,58,.9)', lineWidth: lw * 2 });
@@ -469,9 +504,19 @@ function autoNeutral() {
 function tick() {
   requestAnimationFrame(tick);
   if (!mode || !face) { drawChart(lastT); return; }
-  const running = mode === 'live' ? video.readyState >= 2 : (!video.paused && !video.ended && video.readyState >= 2);
-  const t = clock(), now = performance.now();
-  if (t < lastT - 200) { begin(mode); status('The video jumped back, so the analysis was cleared.'); return; }
+  const now = performance.now();
+  const running = mode === 'live' ? video.readyState >= 2
+    : mode === 'yt' ? !!capStream && ytPlaying() && video.readyState >= 2
+    : (!video.paused && !video.ended && video.readyState >= 2);
+  if (running && mode !== 'live') {
+    // follow the video's own time while it plays normally; after a seek, just step forward
+    const m = mediaTime(), d = m - lastMedia;
+    playClock += d > 0 && d < 1 ? d * 1000 : Math.min(100, now - lastTickNow);
+    lastMedia = m;
+  } else if (mode !== 'live') lastMedia = mediaTime();
+  lastTickNow = now; isRunning = running;
+  const t = clock();
+  if (mode !== 'live' && now - lastHead > 250) { lastHead = now; drawPlayhead(); }
   if (running) {
     analyser.getFloatTimeDomainData(tbuf); analyser.getFloatFrequencyData(fbuf);
     const evs = [];
@@ -480,7 +525,11 @@ function tick() {
       lastVis = now; visN++;
       const fr = face.detectForVideo(video, now), hr = hands.detectForVideo(video, now);
       if (visN % 2 === 0) lastPose = body.detectForVideo(video, now);
-      const { F, box, mouthBox } = senseFrame(S.sense, t, fr, hr, visN % 2 === 0 ? lastPose : null, evs);
+      if (cameraMoved(S.lastBoxes, fr, hr, lastPose)) S.camUntil = t + 500;
+      const cam = t < (S.camUntil || 0);
+      const { F, box, mouthBox } = senseFrame(S.sense, t, fr, hr, visN % 2 === 0 ? lastPose : null, evs, cam);
+      S.lastBoxes = { box };
+      $('cammove').hidden = !cam;
       S.frames.push(F); S.lastFrame = F;
       draw(fr, hr, lastPose, { box, mouthBox });
       autoNeutral();
@@ -497,8 +546,11 @@ function tick() {
       let r = null, how = null;
       if (S.model?.used.length) { r = predict(S.model, f); how = 'model'; }
       else if (truths.length >= 3) { r = deviation(truths, f); how = 'dev'; }
-      if (r) { S.trace.push({ t, p: r.p }); setLive(r, how); }
-      setCueList(f, r);
+      // the model learned from spoken answers, so only score while someone is talking
+      const talking = t - S.sense.lastVoiced < 1500;
+      if (r && talking) { S.trace.push({ t, p: r.p }); setLive(r, how); }
+      else if (r) { $('verdict').textContent = 'Waiting for speech'; $('score').style.opacity = 0.35; }
+      setCueList(f, talking ? r : null);
     }
     if (now - lastPanel > 120) { lastPanel = now; renderFacePanel(); }
     if (S.frames.length > 60000) S.frames.splice(0, 15000);
@@ -508,3 +560,352 @@ function tick() {
   drawChart(lastT);
 }
 requestAnimationFrame(tick);
+
+
+// ---- Video links, YouTube and picking parts ---------------------------------------------
+let ytPlayer = null, ytReady = null, capStream = null, capSrc = null, capRestricted = false;
+const parts = [];
+const KIND_NAME = { truth: 'Known truth', lie: 'Known lie', test: 'Check for lies' };
+const KIND_COL = { truth: 'var(--mute)', lie: 'var(--red)', test: 'var(--voice)' };
+
+function fmt(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = (sec / 3600) | 0, m = ((sec % 3600) / 60) | 0, s2 = String(sec % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s2}` : `${m}:${s2}`;
+}
+function parseTime(str) {
+  str = String(str).trim(); if (!str) return null;
+  const hms = str.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/i);
+  if (hms && (hms[1] || hms[2] || hms[3])) return (+hms[1] || 0) * 3600 + (+hms[2] || 0) * 60 + (+hms[3] || 0);
+  const p = str.split(':').map(Number); if (p.some(isNaN) || p.length > 3) return null;
+  return p.reduce((a, x) => a * 60 + x, 0);
+}
+function youtubeId(url) {
+  try {
+    const u = new URL(url.trim());
+    const host = u.hostname.replace(/^www\.|^m\.|^music\./, '');
+    let id = null;
+    if (host === 'youtu.be') id = u.pathname.slice(1).split('/')[0];
+    else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      id = u.searchParams.get('v') || (u.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/?#]+)/) || [])[1];
+    }
+    if (!id || !/^[\w-]{6,20}$/.test(id)) return null;
+    return { id, start: parseTime(u.searchParams.get('t') || u.searchParams.get('start') || '') || 0 };
+  } catch { return null; }
+}
+const mediaTime = () => mode === 'yt' ? (ytPlayer?.getCurrentTime?.() ?? 0) : video.currentTime;
+const mediaDuration = () => mode === 'yt' ? (ytPlayer?.getDuration?.() || 0) : (isFinite(video.duration) ? video.duration : 0);
+const ytPlaying = () => ytPlayer?.getPlayerState?.() === 1;
+function seekMedia(sec) { if (mode === 'yt') ytPlayer.seekTo(sec, true); else video.currentTime = sec; }
+function playMedia() { if (mode === 'yt') ytPlayer.playVideo(); else video.play().catch(() => {}); }
+function pauseMedia() { if (mode === 'yt') ytPlayer?.pauseVideo?.(); else video.pause(); }
+const mediaEnded = () => mode === 'yt' ? ytPlayer?.getPlayerState?.() === 0 : video.ended;
+
+function loadYTApi() {
+  if (window.YT?.Player) return Promise.resolve();
+  return ytReady ??= new Promise((res, rej) => {
+    window.onYouTubeIframeAPIReady = res;
+    const sc = document.createElement('script'); sc.src = 'https://www.youtube.com/iframe_api';
+    sc.onerror = () => rej(new Error('Could not load the YouTube player.')); document.head.appendChild(sc);
+  });
+}
+
+$('loadurl').addEventListener('click', loadLink);
+$('url').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadLink(); } });
+async function loadLink() {
+  const url = $('url').value.trim(); if (!url) return;
+  if (!face) { status('The models are still loading.'); return; }
+  const yt = youtubeId(url);
+  if (yt) {
+    try { await loadYTApi(); } catch (e) { status(e.message); return; }
+    stopMic(); stopCapture(); video.pause(); parts.length = 0;
+    begin('yt'); showMsg(null);
+    if (!ytPlayer) {
+      await new Promise(res => {
+        ytPlayer = new YT.Player('ytplayer', {
+          width: '100%', height: '100%', videoId: yt.id,
+          playerVars: { start: yt.start, playsinline: 1, rel: 0, modestbranding: 1 },
+          events: { onReady: res, onError: e => status(e.data === 101 || e.data === 150 ? 'The owner of this video does not allow it to be played on other sites. Try another video.' : 'YouTube could not play this video.') },
+        });
+      });
+    } else ytPlayer.cueVideoById({ videoId: yt.id, startSeconds: yt.start });
+    if (yt.start) $('pf').value = fmt(yt.start);
+    status('YouTube video loaded. Add the parts to check below, then press Analyze parts. Your browser will ask to share this tab: pick this tab and switch on tab audio.');
+  } else {
+    if (!/^https?:\/\//i.test(url)) { status('That does not look like a web link.'); return; }
+    useVideoElementAudio(); parts.length = 0;
+    video.crossOrigin = 'anonymous'; video.src = url; video.muted = false; video.controls = true;
+    try {
+      await new Promise((res, rej) => { video.onloadedmetadata = res; video.onerror = rej; });
+      showMsg(null); begin('file');
+      status('Video loaded. Add the parts to check below, then press Analyze parts.');
+    } catch {
+      video.removeAttribute('src'); video.load();
+      status('That link can\'t be read here. It must be a direct video file (.mp4, .webm) from a site that allows other pages to use it. Otherwise, download the video and use Upload a video.');
+    }
+  }
+}
+
+// Share this tab, then keep only the YouTube player's pixels (Element Capture), or crop to it (Region Capture).
+async function connectCapture() {
+  if (capStream && capStream.getVideoTracks()[0]?.readyState === 'live') return true;
+  ensureAudio();
+  const opts = audio => ({
+    video: { frameRate: 30 },
+    audio: audio && { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+    preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'exclude',
+  });
+  try {
+    try { capStream = await navigator.mediaDevices.getDisplayMedia(opts(true)); }
+    catch (e) { if (e.name !== 'NotReadableError') throw e; capStream = await navigator.mediaDevices.getDisplayMedia(opts(false)); }
+  } catch (e) {
+    capStream = null;
+    status(e.name === 'NotAllowedError' ? 'Sharing was cancelled. The app needs to see this tab to read the YouTube video.' : 'This browser can\'t share a tab (' + e.name + '). Use Chrome or Edge on a computer.');
+    return false;
+  }
+  const [track] = capStream.getVideoTracks();
+  capRestricted = false;
+  try {
+    if (window.RestrictionTarget && track.restrictTo) { await track.restrictTo(await RestrictionTarget.fromElement($('ytbox'))); capRestricted = true; }
+    else if (window.CropTarget && track.cropTo) await track.cropTo(await CropTarget.fromElement($('ytbox')));
+  } catch {
+    status('Pick this tab (not another tab or window) when the browser asks what to share.');
+    stopCapture(); return false;
+  }
+  track.addEventListener('ended', () => { capStream = null; status('Tab sharing stopped. Press Analyze parts or Start answer to share again.'); });
+  video.srcObject = new MediaStream([track]); video.muted = true; video.controls = false;
+  await video.play().catch(() => {});
+  if (mediaSrc) try { mediaSrc.disconnect(analyser); } catch {}
+  stopMic();
+  if (capSrc) capSrc.disconnect();
+  const at = capStream.getAudioTracks();
+  if (at.length) { capSrc = audioCtx.createMediaStreamSource(new MediaStream(at)); capSrc.connect(analyser); }
+  else status('Tab audio was not shared, so the voice can\'t be analysed. Stop sharing and share again with "Also share tab audio" switched on.');
+  $('stage').classList.toggle('nocap', !capRestricted);
+  if (!capRestricted) $('mesh').title = 'Overlay is hidden while sharing, because this browser would feed it back into the tracking.';
+  return true;
+}
+function stopCapture() {
+  if (capSrc) { capSrc.disconnect(); capSrc = null; }
+  if (capStream) { capStream.getTracks().forEach(t => t.stop()); capStream = null; }
+}
+
+// parts editor
+function clipUI() {
+  const on = mode === 'yt' || mode === 'file';
+  for (const id of ['pf', 'pt', 'pfnow', 'ptnow', 'pkind', 'addpart', 'analyze']) $(id).disabled = !on;
+  $('analyze').disabled = !on || !parts.length;
+  renderParts();
+}
+$('pfnow').addEventListener('click', () => { const t = mediaTime(); $('pf').value = fmt(t); if (!parseTime($('pt').value) || parseTime($('pt').value) <= t) $('pt').value = fmt(t + 15); });
+$('ptnow').addEventListener('click', () => { $('pt').value = fmt(mediaTime()); });
+$('addpart').addEventListener('click', () => {
+  const from = parseTime($('pf').value), to = parseTime($('pt').value), dur = mediaDuration();
+  if (from == null || to == null) { status('Write times like 1:05 or 65.'); return; }
+  if (to - from < 3) { status('A part needs to be at least 3 seconds long.'); return; }
+  if (dur && from >= dur) { status('That start time is past the end of the video.'); return; }
+  if (parts.some(p => from < p.to && to > p.from)) { status('That part overlaps one you already added.'); return; }
+  parts.push({ from, to: dur ? Math.min(to, dur) : to, kind: $('pkind').value });
+  parts.sort((a, b) => a.from - b.from);
+  $('pf').value = fmt(to); $('pt').value = fmt(to + 15);
+  clipUI(); status('Part added.');
+});
+$('partlist').addEventListener('click', e => {
+  const b = e.target.closest('button[data-i]'); if (!b) return;
+  parts.splice(+b.dataset.i, 1); clipUI();
+});
+$('tl').addEventListener('click', e => {
+  const d = mediaDuration(); if (!d || S.clipRun) return;
+  const r = $('tl').getBoundingClientRect(); seekMedia((e.clientX - r.left) / r.width * d);
+});
+function renderParts() {
+  const truthSec = parts.filter(p => p.kind === 'truth').reduce((a, p) => a + p.to - p.from, 0);
+  $('partlist').innerHTML = parts.length ? parts.map((p, i) => `<li><span class="sw" style="background:${KIND_COL[p.kind]}"></span><span>${fmt(p.from)}–${fmt(p.to)} · ${KIND_NAME[p.kind]}</span><button type="button" data-i="${i}">Remove</button></li>`).join('')
+    : '<li class="empty">No parts yet.</li>';
+  const known = S.items.filter(i => i.kind === 'truth').length;
+  $('clipnote').textContent = !parts.length ? ''
+    : truthSec < 15 && known < 3 ? `Add ${Math.ceil(15 - truthSec)} more seconds of known truth, or the parts to check have nothing to be compared with.`
+    : `${fmt(truthSec)} of known truth. Known parts are cut into 5-second pieces to learn how this person normally looks and sounds.`;
+  const d = mediaDuration();
+  $('tl').innerHTML = d ? parts.map(p => `<b style="left:${p.from / d * 100}%;width:${(p.to - p.from) / d * 100}%;background:${KIND_COL[p.kind]}"></b>`).join('') + '<i id="ph"></i>' : '<i id="ph"></i>';
+  $('tlend').textContent = d ? fmt(d) : '';
+}
+function drawPlayhead() {
+  const d = mediaDuration(), ph = $('ph');
+  if (ph && d) ph.style.left = (mediaTime() / d * 100) + '%';
+  if (d && !$('tlend').textContent) renderParts();
+  $('tlnow').textContent = d ? fmt(mediaTime()) : '';
+}
+
+const until = (fn, run) => new Promise((res, rej) => {
+  const iv = setInterval(() => {
+    if (run.stop) { clearInterval(iv); rej(new Error('stopped')); }
+    else if (fn()) { clearInterval(iv); res(); }
+  }, 60);
+});
+$('stopan').addEventListener('click', () => { if (S.clipRun) S.clipRun.stop = true; });
+$('analyze').addEventListener('click', async () => {
+  if (S.clipRun || S.cur || !parts.length) return;
+  if (mode === 'yt' && !(await connectCapture())) return;
+  if (mode === 'file') useVideoElementAudioIfNeeded();
+  const run = S.clipRun = { stop: false };
+  $('analyze').hidden = true; $('stopan').hidden = false; $('ask').disabled = true;
+  // known parts first, so the parts to check can be scored against them
+  const order = parts.filter(p => p.kind !== 'test').concat(parts.filter(p => p.kind === 'test'));
+  const counts = { truth: 0, lie: 0, test: 0 };
+  try {
+    for (const [i, p] of order.entries()) {
+      status(`Playing part ${i + 1} of ${order.length}: ${fmt(p.from)}–${fmt(p.to)} (${KIND_NAME[p.kind].toLowerCase()}).`);
+      seekMedia(Math.max(0, p.from - 0.4)); playMedia();
+      await until(() => isRunning && mediaTime() >= p.from && mediaTime() < p.from + 2, run).catch(e => { if (run.stop) throw e; });
+      const pieces = [];
+      if (p.kind === 'test') pieces.push([p.from, p.to]);
+      else for (let a = p.from; a < p.to - 2.5; ) { const b = p.to - a < 7.5 ? p.to : a + 5; pieces.push([a, b]); a = b; }
+      for (const [a, b] of pieces) {
+        const n = ++counts[p.kind];
+        const s = startSeg(p.kind, `${fmt(a)}–${fmt(b)} in the video`, (p.kind === 'test' ? 'Part ' : p.kind === 'truth' ? 'T' : 'L') + n);
+        s.clip = true; s.m0 = a;
+        await until(() => mediaTime() >= b || mediaEnded(), run);
+        const done = endSeg(); done.m1 = Math.min(b, mediaTime());
+      }
+      const endAt = mediaTime();
+      await until(() => mediaTime() >= endAt + AFTER_MS / 1000 || mediaEnded(), run);
+    }
+    pauseMedia();
+    processPending(clock() + AFTER_MS);
+    const tests = S.segs.filter(x => x.clip && x.kind === 'test' && x.r);
+    status(tests.length ? `Done. ${tests.length} part${tests.length > 1 ? 's' : ''} scored; see Answers below.` : 'Done. Nothing could be scored yet: add at least 15 seconds of known truth.');
+    $('log').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  } catch {
+    if (S.cur) { S.cur = null; $('tag').hidden = true; }
+    pauseMedia(); status('Analysis stopped.');
+  }
+  S.clipRun = null; $('analyze').hidden = false; $('stopan').hidden = true; $('ask').disabled = false;
+});
+function useVideoElementAudioIfNeeded() { if (video.srcObject) useVideoElementAudio(); }
+
+
+// ---- Camera movement: if the background shifts, the camera moved, not the person ---------------
+const mc = document.createElement('canvas'); mc.width = 48; mc.height = 36;
+const mctx = mc.getContext('2d', { willReadFrequently: true });
+let prevGray = null;
+function cameraMoved(boxes, fr, hr, pr) {
+  if (!video.videoWidth) return false;
+  mctx.drawImage(video, 0, 0, 48, 36);
+  const px = mctx.getImageData(0, 0, 48, 36).data, g = new Uint8Array(48 * 36);
+  for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2]) / 10;
+  const prev = prevGray; prevGray = g;
+  if (!prev) return false;
+  // leave out the person: face, hands and upper body, with a margin
+  const boxesOut = [];
+  const add = (pts, m) => { if (!pts?.length) return; let x0 = 1, y0 = 1, x1 = 0, y1 = 0; for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); } const w = (x1 - x0) * m, h = (y1 - y0) * m; boxesOut.push([x0 - w, y0 - h, x1 + w, y1 + h]); };
+  add(fr.faceLandmarks?.[0], 0.6); for (const h of hr.landmarks || []) add(h, 0.4);
+  const pl = pr?.landmarks?.[0]; if (pl) add(pl.slice(0, 25).filter(p => p.visibility > 0.4), 0.15);
+  if (fr.faceLandmarks?.[0]) { const f = fr.faceLandmarks[0]; let x0 = 1, x1 = 0, y0 = 1; for (const p of f) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); } const w = x1 - x0; boxesOut.push([x0 - w * 1.4, y0, x1 + w * 1.4, 1]); }
+  const W = 48, H = 36, R = 3, mask = new Uint8Array(W * H);
+  let n = 0, mg = 0, mp = 0;
+  for (let y = R; y < H - R; y++) for (let x = R; x < W - R; x++) {
+    const u = (x + 0.5) / W, v = (y + 0.5) / H;
+    if (boxesOut.some(b => u > b[0] && u < b[2] && v > b[1] && v < b[3])) continue;
+    mask[y * W + x] = 1; n++; mg += g[y * W + x]; mp += prev[y * W + x];
+  }
+  if (n < 80) return false;
+  const off = (mg - mp) / n; // ignore overall brightness changes (auto exposure)
+  // find how far the background shifted: the camera moved if a shift explains the change much better than no shift
+  let best = Infinity, bx = 0, by = 0, err0 = 0;
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    let e = 0;
+    for (let y = R; y < H - R; y++) for (let x = R; x < W - R; x++) {
+      const i = y * W + x; if (!mask[i]) continue;
+      e += Math.abs(g[i] - off - prev[(y - dy) * W + x - dx]);
+    }
+    e /= n;
+    if (!dx && !dy) err0 = e;
+    if (e < best) { best = e; bx = dx; by = dy; }
+  }
+  return (bx !== 0 || by !== 0) && err0 > 4 && best < err0 * 0.7;
+}
+
+// ---- Saved data: every known truth and lie, per person, kept in this browser -------------------
+function readStore() { try { return JSON.parse(localStorage.getItem('lie-detector-data-v1')) || { people: {} }; } catch { return { people: {} }; } }
+function writeStore(st) { try { localStorage.setItem('lie-detector-data-v1', JSON.stringify(st)); return true; } catch { return false; } }
+function person() { return ($('person')?.value || 'Me').trim() || 'Me'; }
+function loadPerson(name) { return (readStore().people[name] || []).map(x => ({ ...x })); }
+function addItem(it) {
+  S.items.push(it);
+  const st = readStore(); (st.people[person()] ||= []).push(it);
+  if (!writeStore(st)) status('This browser would not save the data, so it only lasts until the page is closed.');
+  renderData();
+}
+$('person').addEventListener('change', () => { S.items = loadPerson(person()); retrain(); renderAll(); renderData(); });
+$('exportdata').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'lie-detector', version: 1, ...readStore() })], { type: 'application/json' }));
+  a.download = 'lie-detector-data.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$('importdata').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const inc = JSON.parse(await f.text()); if (!inc.people || typeof inc.people !== 'object') throw 0;
+    const st = readStore(); let n = 0;
+    for (const [name, items] of Object.entries(inc.people)) {
+      if (!Array.isArray(items)) continue;
+      const have = new Set((st.people[name] || []).map(i => i.when + i.kind));
+      const ok = items.filter(i => (i.kind === 'truth' || i.kind === 'lie') && i.f && typeof i.f === 'object' && !have.has(i.when + i.kind))
+        .map(i => ({ kind: i.kind, f: Object.fromEntries(Object.entries(i.f).filter(([, v]) => typeof v === 'number' || v === null)), src: String(i.src || 'import'), text: String(i.text || ''), when: +i.when || 0 }));
+      (st.people[String(name).slice(0, 60)] ||= []).push(...ok); n += ok.length;
+    }
+    writeStore(st); S.items = loadPerson(person()); retrain(); renderAll(); renderData();
+    status(`Imported ${n} known answers.`);
+  } catch { status('That file is not a lie-detector data file.'); }
+});
+$('cleardata').addEventListener('click', () => {
+  const b = $('cleardata');
+  if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = `Really delete ${person()}'s data?`; setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Delete this person\'s data'; }, 4000); return; }
+  const st = readStore(); delete st.people[person()]; writeStore(st);
+  b.dataset.armed = ''; b.textContent = 'Delete this person\'s data';
+  S.items = []; retrain(); renderAll(); renderData(); status('Deleted.');
+});
+
+// What the saved data shows: lie minus truth for each cue, for this person and for everyone pooled.
+function renderData() {
+  const st = readStore(), names = Object.keys(st.people);
+  $('people').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
+  const mine = S.items, T = mine.filter(i => i.kind === 'truth'), L = mine.filter(i => i.kind === 'lie');
+  const total = names.reduce((a, n) => a + st.people[n].length, 0);
+  $('datacount').textContent = `${person()}: ${T.length} truths and ${L.length} lies saved. Everyone in this browser: ${total} answers from ${names.length} ${names.length === 1 ? 'person' : 'people'}.`;
+  const rows = [];
+  for (const c of CUES) {
+    const e = effect(T.map(i => i.f[c.k]).filter(v => v != null), L.map(i => i.f[c.k]).filter(v => v != null), c.floor);
+    // pooled: each person's own difference, weighted by how many answers they gave
+    let num = 0, den = 0, ppl = 0;
+    for (const n of names) {
+      const it = st.people[n], t = it.filter(i => i.kind === 'truth').map(i => i.f[c.k]).filter(v => v != null), l = it.filter(i => i.kind === 'lie').map(i => i.f[c.k]).filter(v => v != null);
+      const pe = effect(t, l, c.floor); if (!pe) continue;
+      const w = 1 / (1 / pe.n1 + 1 / pe.n2); num += pe.d * w; den += w; ppl++;
+    }
+    rows.push({ c, e, pooled: den ? { d: num / den, se: Math.sqrt(1 / den), ppl } : null });
+  }
+  rows.sort((a, b) => Math.abs(b.e?.d ?? b.pooled?.d ?? 0) - Math.abs(a.e?.d ?? a.pooled?.d ?? 0));
+  const bar = (d, lo, hi) => {
+    const X = v => 50 + clamp(v / 3, -1, 1) * 50;
+    return `<span class="axis"><b style="left:${Math.min(X(0), X(d))}%;width:${Math.abs(X(d) - X(0))}%;background:${d > 0 ? 'var(--red)' : 'var(--voice)'}"></b>${lo != null ? `<u style="left:${X(lo)}%;width:${X(hi) - X(lo)}%"></u>` : ''}</span>`;
+  };
+  const show = rows.filter(r => r.e || r.pooled);
+  $('datatable').innerHTML = show.length ? show.map(({ c, e, pooled }) => {
+    const sure = e && (e.lo > 0 || e.hi < 0);
+    return `<tr><td>${c.name}</td>
+      <td>${e ? c.unit(e.mT) : '–'}</td><td>${e ? c.unit(e.mL) : '–'}</td>
+      <td>${e ? bar(e.d, e.lo, e.hi) + `<span class="small">${e.d >= 0 ? '+' : ''}${e.d.toFixed(2)}${sure ? ' (clear)' : ''}</span>` : '–'}</td>
+      <td>${pooled ? bar(pooled.d, pooled.d - 1.96 * pooled.se, pooled.d + 1.96 * pooled.se) + `<span class="small">${pooled.d >= 0 ? '+' : ''}${pooled.d.toFixed(2)}, ${pooled.ppl} ${pooled.ppl === 1 ? 'person' : 'people'}</span>` : '–'}</td></tr>`;
+  }).join('') : '<tr><td colspan="5" class="empty">No saved truths and lies yet. Run a calibration or mark known parts of a video.</td></tr>';
+}
+
+// What 121 real courtroom videos show (hand-coded behaviour)
+$('court').innerHTML = COURT.map(([n, l, t, p]) => `<div class="crow"><span>${n}</span>
+  <span class="cb"><b style="width:${l}%;background:var(--red)"></b></span><span class="small">${l}%</span>
+  <span class="cb"><b style="width:${t}%;background:var(--ink)"></b></span><span class="small">${t}%</span>
+  <span class="small">${p < 0.001 ? 'p < 0.001' : 'p = ' + p.toFixed(p < 0.01 ? 3 : 2)}</span></div>`).join('');
+renderData();
+
+retrain(); renderAll();

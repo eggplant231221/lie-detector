@@ -2,6 +2,7 @@
 import { CUES } from './research.js';
 
 const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+const median = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 const sd = a => { if (a.length < 2) return null; const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
 export { mean, sd, clamp };
@@ -15,7 +16,8 @@ export function slice(arr, a, b) {
 
 // Features of one stretch of time. seg (optional) adds answer-only cues: latency, length, blinks after.
 export function feats(S, a, b, seg) {
-  const F = slice(S.frames, a, b), A = slice(S.audio, a, b), E = slice(S.events, a, b);
+  // frames where the camera moved are left out entirely
+  const F = slice(S.frames, a, b).filter(f => !f.cam), A = slice(S.audio, a, b), E = slice(S.events, a, b);
   const mins = Math.max((b - a) / 60000, 1 / 120);
   const ff = F.filter(f => f.face), faceMins = F.length ? mins * ff.length / F.length : 0;
   const pick = (arr, k) => arr.map(f => f[k]).filter(v => v != null);
@@ -27,9 +29,11 @@ export function feats(S, a, b, seg) {
     o.blinkDur = blinks.length ? mean(blinks.map(e => e.dur)) : null;
     const g = pick(ff, 'gaze'); o.gaze = g.length ? g.filter(v => v > 0.35).length / g.length : null;
     o.saccades = count('saccade') / faceMins;
-    for (const k of ['widen', 'lidTight', 'browRaise', 'browLower', 'lipPress', 'chin', 'frown', 'smile', 'asym', 'negLeak', 'head', 'headAway']) {
+    for (const k of ['widen', 'lidTight', 'browRaise', 'browLower', 'lipPress', 'chin', 'frown', 'smile', 'asym', 'negLeak']) {
       const v = pick(ff, k); o[k] = v.length ? mean(v) : null;
     }
+    // medians, so one glance or one quick turn does not dominate the answer
+    for (const k of ['head', 'headAway']) { const v = pick(ff, k); o[k] = v.length ? median(v) : null; }
     const sm = ff.filter(f => f.smiling);
     o.fakeSmile = sm.length >= 3 ? sm.filter(f => !f.duchenne).length / ff.length : 0;
     o.micro = count('micro') / faceMins;
@@ -74,7 +78,7 @@ export function feats(S, a, b, seg) {
   }
   if (seg) {
     o.latency = seg.latency;
-    o.length = A.filter(x => x.voiced).length * ((b - a) / 1000) / Math.max(1, A.length);
+    o.length = seg.clip ? null : A.filter(x => x.voiced).length * ((b - a) / 1000) / Math.max(1, A.length);
     const after = slice(S.events, b, b + 2500).filter(e => e.type === 'blink').length;
     o.blinkAfter = slice(S.frames, b, b + 2500).length > 10 ? after / (2.5 / 60) : null;
   }
@@ -91,6 +95,8 @@ export function latency(S, a, b) {
 }
 
 // ---- Truth/lie model: Gaussian naive Bayes per cue, keeping only cues that separated this person's known answers.
+export const evidenceWeight = c => Math.max({ some: 1, mixed: 0.6, none: 0.35 }[c.ev] ?? 0.5, c.rlt ? 0.8 : 0);
+
 export function train(items) {
   const T = items.filter(i => i.kind === 'truth'), L = items.filter(i => i.kind === 'lie');
   const cues = [];
@@ -103,9 +109,11 @@ export function train(items) {
     const d = (mL - mT) / s;
     // shrink small-sample effect sizes toward zero
     const n = Math.min(t.length, l.length), dShr = d * n / (n + 3);
-    cues.push({ ...c, mT, mL, s, d, dShr, nT: t.length, nL: l.length });
+    // cues with little outside support need a much bigger difference before they are trusted
+    const w = evidenceWeight(c);
+    cues.push({ ...c, mT, mL, s, d, dShr, w, nT: t.length, nL: l.length });
   }
-  const used = cues.filter(c => Math.abs(c.dShr) >= 0.35).sort((a, b) => Math.abs(b.dShr) - Math.abs(a.dShr)).slice(0, 10);
+  const used = cues.filter(c => Math.abs(c.dShr) * c.w >= 0.35).sort((a, b) => Math.abs(b.dShr) * b.w - Math.abs(a.dShr) * a.w).slice(0, 10);
   return { cues, used, nT: T.length, nL: L.length };
 }
 
@@ -114,7 +122,7 @@ export function predict(model, f) {
   for (const c of model.used) {
     const x = f[c.k]; if (x == null) continue;
     // log-likelihood ratio of lie vs truth with shared spread, capped so one cue cannot decide alone
-    const z = clamp(((x - (c.mT + c.mL) / 2) / c.s) * Math.sign(c.d) * Math.min(Math.abs(c.dShr), 2), -2, 2);
+    const z = clamp(((x - (c.mT + c.mL) / 2) / c.s) * Math.sign(c.d) * Math.min(Math.abs(c.dShr), 2) * c.w, -2, 2);
     llr += z; parts.push({ ...c, x, z });
   }
   const k = parts.length ? 1 / Math.sqrt(parts.length) : 0; // cues overlap, so don't add them up naively
@@ -157,3 +165,14 @@ export function chanceOf(k, n) {
   for (let i = k; i <= n; i++) { let c = 1; for (let j = 0; j < i; j++) c = c * (n - j) / (j + 1); s += c / 2 ** n; }
   return s;
 }
+
+// Standardised difference (lie minus truth) with an approximate 95% interval.
+export function effect(tVals, lVals, floor) {
+  const n1 = tVals.length, n2 = lVals.length;
+  if (n1 < 2 || n2 < 2) return null;
+  const pooled = Math.sqrt(((sd(tVals) ** 2) * n1 + (sd(lVals) ** 2) * n2) / (n1 + n2));
+  const d = (mean(lVals) - mean(tVals)) / Math.max(pooled, floor);
+  const se = Math.sqrt((n1 + n2) / (n1 * n2) + d * d / (2 * (n1 + n2)));
+  return { d, lo: d - 1.96 * se, hi: d + 1.96 * se, mT: mean(tVals), mL: mean(lVals), n1, n2 };
+}
+export { median };

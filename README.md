@@ -17,6 +17,20 @@ Live version (once GitHub Pages is on): https://eggplant231221.github.io/lie-det
    If the model gets about half right, the person's truths and lies looked the same and scores
    on new answers mean nothing; the page says so.
 
+4. **Saved data.** Every known truth and lie is kept in the browser under the person's name, so
+   the data grows each session. The page shows how lies differ from truths for each person and
+   pooled across everyone, with 95% ranges. Data can be exported and imported as JSON.
+5. **Videos and YouTube.** Load a video file, a direct video link or a YouTube link, then pick
+   parts: known truth, known lie, or check for lies. Known parts are cut into 5-second pieces to
+   learn the person's patterns; parts to check get a score and a 5-second timeline. YouTube is
+   read by sharing the tab (Element Capture keeps only the player), in Chrome or Edge.
+6. **Camera movement is ignored.** If the background shifts, the camera moved, so those frames are
+   left out, and calibration answers with camera movement are replaced. Cues with little research
+   support (looking away, fidgeting) need a much bigger difference before the model uses them.
+
+Also included: an analysis of the hand-coded behaviour in the Real-life Trial dataset
+(Pérez-Rosas et al. 2015, 121 courtroom clips), shown on the page and used to weigh cues.
+
 ## What it tracks
 
 - **Voice:** pitch, pitch range, jitter, shimmer, harmonics-to-noise ratio, vocal tension

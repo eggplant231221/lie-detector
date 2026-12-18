@@ -62,8 +62,10 @@ function pose(m) {
   };
 }
 
-export function senseFrame(st, t, fr, hr, pr, events) {
-  const F = { t, face: false, hands: hr.landmarks.length, body: false };
+// cam: the camera itself moved (background shifted), so motion measurements are skipped for this frame
+export function senseFrame(st, t, fr, hr, pr, events, cam = false) {
+  const F = { t, face: false, hands: hr.landmarks.length, body: false, cam };
+  if (cam) { st.prevPose = null; st.prevBody = null; st.prevHands = {}; st.prevGaze = null; }
   const lm = fr.faceLandmarks?.[0];
   let box = null, mouthBox = null, nose = null, fw = 0.1;
   if (lm) {
@@ -88,7 +90,7 @@ export function senseFrame(st, t, fr, hr, pr, events) {
       const h = ((b.eyeLookOutLeft - b.eyeLookInLeft) + (b.eyeLookInRight - b.eyeLookOutRight)) / 2;
       const v = ((b.eyeLookUpLeft + b.eyeLookUpRight) - (b.eyeLookDownLeft + b.eyeLookDownRight)) / 2;
       F.gaze = Math.hypot(h, v);
-      if (st.prevGaze && t - st.prevGaze.t < 150 && Math.hypot(h - st.prevGaze.h, v - st.prevGaze.v) > 0.22) events.push({ t, type: 'saccade' });
+      if (!cam && st.prevGaze && t - st.prevGaze.t < 150 && Math.hypot(h - st.prevGaze.h, v - st.prevGaze.v) > 0.22) events.push({ t, type: 'saccade' });
       st.prevGaze = { h, v, t };
     }
     F.widen = A('AU5'); F.lidTight = A('AU7');
@@ -154,7 +156,7 @@ export function senseFrame(st, t, fr, hr, pr, events) {
     if (st.prevBody && t > st.prevBody.t && t - st.prevBody.t < 400) {
       const sp = dist(mid, st.prevBody.mid) / sw / ((t - st.prevBody.t) / 1000);
       F.bodyMove = Math.min(5, sp);
-      if (sp > 0.9 && t - st.lastShift > 1200) { st.lastShift = t; events.push({ t, type: 'shift' }); }
+      if (!cam && sp > 0.9 && t - st.lastShift > 1200) { st.lastShift = t; events.push({ t, type: 'shift' }); }
     }
     st.prevBody = { mid, t };
     // shrug: neck (nose to shoulder line) shortens quickly, then recovers
@@ -162,7 +164,7 @@ export function senseFrame(st, t, fr, hr, pr, events) {
     if (st.neck == null) st.neck = neck;
     const drop = (st.neck - neck) / Math.max(0.1, st.neck);
     if (!st.shrugAt && drop > 0.12) st.shrugAt = t;
-    else if (st.shrugAt && drop < 0.05) { if (t - st.shrugAt < 1500) events.push({ t, type: 'shrug' }); st.shrugAt = 0; }
+    else if (st.shrugAt && drop < 0.05) { if (t - st.shrugAt < 1500 && !cam) events.push({ t, type: 'shrug' }); st.shrugAt = 0; }
     if (st.shrugAt && t - st.shrugAt > 3000) st.shrugAt = 0;
     st.neck += (neck - st.neck) * (st.shrugAt ? 0.002 : 0.02);
   }

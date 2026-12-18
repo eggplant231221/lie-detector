@@ -41,9 +41,27 @@ main .wrap{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap
 .stage{position:relative;aspect-ratio:16/10;background:var(--grid2);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;border:2px solid var(--ink);border-radius:8px;overflow:hidden;display:grid;place-items:center}
 .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .stage.mirror video,.stage.mirror canvas{transform:scaleX(-1)}
+#ytbox{position:absolute;inset:0;isolation:isolate;background:#000}
+#ytbox iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#overlay{pointer-events:none;z-index:1}
+.stage.nocap .tag,.stage.nocap .flash{display:none}
+.tl{position:relative;height:26px;background:var(--panel);border:2px solid var(--ink);border-radius:6px;cursor:pointer;overflow:hidden;margin-top:10px}
+.tl b{position:absolute;top:0;bottom:0;opacity:.75}
+.tl i{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink);left:0}
+.tlx{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.parts{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:4px;font-size:15px}
+.parts li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding-top:4px}
+.parts li span:nth-child(2){flex:1}
+.parts button{min-height:36px;font-size:13px;padding:0 10px}
+.sw{width:14px;height:14px;border-radius:3px;flex:none}
+.tinput{width:6.5em;min-width:6.5em;flex:none!important}
+.strip{display:flex;align-items:flex-end;gap:2px;height:44px;background:var(--panel);border-radius:3px;padding:2px}
+.strip i{flex:1;background:var(--voice);border-radius:2px 2px 0 0;min-width:2px}
+.strip-l{display:flex;justify-content:space-between;margin-top:-4px}
 .msg{position:relative;z-index:3;max-width:44ch;text-align:center;padding:16px;background:var(--bg);border:2px solid var(--ink);border-radius:8px;margin:16px}
 .msg[hidden],.prompt[hidden],.flash[hidden],.tag[hidden]{display:none}
 .tag{position:absolute;z-index:2;left:10px;top:10px;font-size:13px;font-weight:600;background:var(--red);color:#fff;padding:3px 8px;border-radius:4px}
+.cammove{position:absolute;z-index:2;left:10px;bottom:10px;font-size:13px;font-weight:600;background:var(--ink);color:var(--bg);padding:3px 8px;border-radius:4px}
 .flash{position:absolute;z-index:2;right:10px;top:10px;font-size:14px;font-weight:600;background:var(--face);color:#fff;padding:4px 10px;border-radius:4px}
 .prompt{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:14px 18px 16px;background:color-mix(in srgb,var(--bg) 92%,transparent);border-top:2px solid var(--ink);text-align:center}
 .prompt .k{font:700 15px "IBM Plex Sans",sans-serif;display:inline-block;padding:3px 10px;border-radius:4px;background:var(--ink);color:var(--bg)}
@@ -101,9 +119,14 @@ section{padding:28px 0}
 .dots{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}
 .dots i{width:22px;height:22px;border-radius:4px;display:grid;place-items:center;font:700 11px "IBM Plex Sans",sans-serif;font-style:normal;color:#fff}
 .sigrow{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 4.6em;gap:10px;align-items:center;font-size:14px;padding:4px 0;border-top:1px solid var(--line)}
-.sigrow .axis{position:relative;height:14px;background:var(--panel);border-radius:3px}
-.sigrow .axis b{position:absolute;top:0;bottom:0;border-radius:3px}
-.sigrow .axis::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:var(--ink)}
+.sigrow .axis,#datatable .axis{position:relative;height:14px;background:var(--panel);border-radius:3px}
+.sigrow .axis b,#datatable .axis b{position:absolute;top:0;bottom:0;border-radius:3px}
+#datatable .axis{display:block;width:100%;min-width:120px;margin-bottom:2px}
+#datatable .axis u{position:absolute;top:6px;height:2px;background:var(--ink);opacity:.6;text-decoration:none}
+.crow{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr) 2.8em minmax(0,1fr) 2.8em 6em;gap:8px;align-items:center;font-size:14px;padding:4px 0;border-top:1px solid var(--line)}
+.cb{height:12px;background:var(--panel);border-radius:3px;overflow:hidden}.cb b{display:block;height:100%}
+@media(max-width:600px){.crow{grid-template-columns:minmax(0,1fr) 2.6em 2.6em 5.5em}.crow .cb{display:none}}
+.sigrow .axis::after,#datatable .axis::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:var(--ink)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
 @media(max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}}
 table{border-collapse:collapse;width:100%;font-size:14px}
@@ -136,9 +159,11 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
   <div>
     <div class="stage" id="stage">
       <video id="video" playsinline></video>
+      <div id="ytbox" hidden><div id="ytplayer"></div></div>
       <canvas id="overlay"></canvas>
       <span class="tag" id="tag" hidden></span>
       <span class="flash" id="flash" hidden></span>
+      <span class="cammove" id="cammove" hidden>Camera moving: paused</span>
       <div class="prompt" id="prompt" hidden><span class="k" id="pk"></span><div class="q" id="pq"></div><div class="say" id="ps"></div></div>
       <div class="msg" id="msg"><strong>Loading face, hand and body models…</strong><br><span class="small" id="load">Starting</span></div>
     </div>
@@ -151,6 +176,7 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
       <div class="step">
         <h3>1. Calibrate with known answers</h3>
         <p>12 questions that have the same answer for everyone, like "Is snow cold?". The screen tells you to answer some truthfully and to lie on purpose on others. About two minutes.</p>
+        <div class="row" style="margin-bottom:8px"><label class="chk">Person <input id="person" type="text" list="people" value="Me" autocomplete="off" style="width:10em;flex:none"></label><datalist id="people"></datalist><span class="small">Answers are saved under this name, so the data grows every session.</span></div>
         <div class="row"><button id="calib" type="button" class="pri" disabled>Start calibration</button><button id="stopcal" type="button" hidden>Stop</button><span class="small" id="calnote"></span></div>
       </div>
       <div class="step">
@@ -168,7 +194,26 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
         </div>
       </div>
     </div>
-    <p id="status">Step 1: start the camera. Calibration needs the live camera; videos can be marked by hand in step 2.</p>
+    <div class="step" style="margin-top:12px">
+        <h3>3. Check a video or YouTube clip</h3>
+        <p>Paste a YouTube link (or a direct .mp4 or .webm link), or use Upload a video. Then pick the parts to check. Add at least 15 seconds where the person is surely telling the truth, like small talk or saying their name, so there is something to compare with.</p>
+        <div class="row"><input id="url" type="text" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"><button id="loadurl" type="button" class="pri">Load</button></div>
+        <div class="tl" id="tl" title="Click to jump"><i id="ph"></i></div>
+        <div class="tlx"><span id="tlnow"></span><span id="tlend"></span></div>
+        <div class="row" style="margin-top:8px">
+          <label class="chk">From <input id="pf" class="tinput" type="text" placeholder="0:00" disabled></label><button id="pfnow" type="button" disabled>Now</button>
+          <label class="chk">To <input id="pt" class="tinput" type="text" placeholder="0:15" disabled></label><button id="ptnow" type="button" disabled>Now</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <select id="pkind" aria-label="Kind of part" disabled><option value="test">Check for lies</option><option value="truth">Known truth</option><option value="lie">Known lie</option></select>
+          <button id="addpart" type="button" disabled>Add part</button>
+          <button id="analyze" type="button" class="pri" disabled>Analyze parts</button><button id="stopan" type="button" hidden>Stop</button>
+        </div>
+        <ul class="parts" id="partlist"><li class="empty">No parts yet.</li></ul>
+        <p class="small" id="clipnote" style="margin:8px 0 0"></p>
+        <p class="small" style="margin:8px 0 0">For YouTube the browser asks to share this tab, because pages can't read a YouTube player directly. Choose this tab and switch on tab audio. Works in Chrome and Edge on a computer.</p>
+    </div>
+    <p id="status">Start the camera for a live test, or load a video or YouTube link in step 3.</p>
   </div>
 
   <aside class="read" aria-live="polite">
@@ -206,6 +251,20 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
   <div id="sig"><p class="empty">After calibration, this shows how your lies differed from your truths, and how often the model could tell them apart.</p></div>
 </div></section>
 
+<section class="band" id="datasec"><div class="wrap">
+  <div class="hd"><h2>Your data: truth vs lie</h2><span class="small" id="datacount"></span></div>
+  <p class="small" style="margin-top:0">Every known truth and lie (from calibrations, known parts of videos, or answers you mark) is saved in this browser under the person's name. The table shows how lies differ from truths in all of it. Bars: red = more when lying, blue = less; the thin line is the 95% range. "Clear" means the range doesn't cross zero.</p>
+  <div class="row" style="margin-bottom:10px">
+    <button id="exportdata" type="button">Export all data</button>
+    <label class="btn" for="importdata">Import data<input id="importdata" type="file" accept="application/json,.json"></label>
+    <button id="cleardata" type="button">Delete this person's data</button>
+  </div>
+  <div class="scroll"><table>
+    <thead><tr><th>Cue</th><th>Truths</th><th>Lies</th><th>This person</th><th>Everyone saved</th></tr></thead>
+    <tbody id="datatable"></tbody>
+  </table></div>
+</div></section>
+
 <section style="padding-top:0"><div class="wrap">
   <h2>Answers</h2>
   <div class="cards" id="log"><p class="empty">Scored answers show up here, one card per question.</p></div>
@@ -227,6 +286,13 @@ footer{border-top:2px solid var(--ink);padding:16px 0 28px;color:var(--mute);fon
     <p>Calibrating on known answers helps, because it learns this one person instead of using folk rules. But a lie about whether snow is cold is not a lie with something at stake, and nerves on a hard true question can look just like lying. A high score means "this answer looked more like your practice lies". Never use it to accuse anyone.</p>
     <p class="small">Everything runs in this browser. No video or audio leaves the device.</p>
   </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What 121 real courtroom videos show</h2>
+  <p style="max-width:75ch;margin-top:0">The Real-life Trial dataset has 61 clips of people lying and 60 telling the truth in court, with every facial expression, gaze, head and hand movement coded by hand. I analysed those codes for this app (I couldn't watch the videos themselves). Red = share of lies showing the behaviour, black = share of truths.</p>
+  <div id="court"></div>
+  <p class="small">A simple model using all of these codes guessed 92 of 121 clips right in a leave-one-out test (76%). That is optimistic: the same people appear in several clips, the codes come from careful human viewers rather than a webcam tracker, and courtroom lies are not lab lies. Some findings run against common belief: liars blinked and closed their eyes less, gestured more, and looked at the questioner as much as truth tellers.</p>
 </div></section>
 
 <section class="band"><div class="wrap">
